@@ -33,11 +33,50 @@ DJI_GROUP_BASE = 0x201          # 槽位/组基准：slot = (rx-0x201)%4, group 
 DJI_SLOTS = 4
 DJI_ENCODER_RES = 8192          # C620/C610/GM6020 均为 14 位编码器
 
-# model -> (rx_id_base, tx_id[0]=id1-4, tx_id[1]=id5-8, raw_max, current_max_a, id_max)
+
+@dataclass(frozen=True)
+class DjiModel:
+    """单个 DJI 型号的协议参数（发送侧与反馈侧分开）。
+
+    GM6020 系列两种控制模式的发送量纲不同：
+      - 电流控制（M3508/M2006/GM6020）：设定值 Nm，发送 factor = Kt × A/raw
+      - 电压控制（GM6020_V）          ：设定值 V， 发送 factor = V/raw（不经过 Kt）
+    反馈侧不受发送模式影响，仍是"实际转矩电流"。
+    """
+
+    rx_base: int            # 反馈 ID 基址：rx = rx_base + id
+    tx_lo: int              # id1-4 控制帧 ID
+    tx_hi: int              # id5-8（GM6020 系列为 id5-7）控制帧 ID
+    id_max: int
+    tx_raw_max: float       # 发送侧 ±raw
+    tx_unit_max: float      # 发送侧满量程物理量：电压控制 = V；电流控制 = A（乘 Kt 前）
+    tx_is_voltage: bool
+    rx_raw_max: float       # 反馈电流 ±raw
+    rx_current_max_a: float
+
+
 DJI_MODELS = {
-    "M3508": (0x200, 0x200, 0x1FF, 16384, 20.0, 8),
-    "M2006": (0x200, 0x200, 0x1FF, 10000, 10.0, 8),
-    "GM6020": (0x204, 0x1FE, 0x2FE, 16384, 3.0, 7),
+    "M3508": DjiModel(
+        rx_base=0x200, tx_lo=0x200, tx_hi=0x1FF, id_max=8,
+        tx_raw_max=16384, tx_unit_max=20.0, tx_is_voltage=False,
+        rx_raw_max=16384, rx_current_max_a=20.0,
+    ),
+    "M2006": DjiModel(
+        rx_base=0x200, tx_lo=0x200, tx_hi=0x1FF, id_max=8,
+        tx_raw_max=10000, tx_unit_max=10.0, tx_is_voltage=False,
+        rx_raw_max=10000, rx_current_max_a=10.0,
+    ),
+    "GM6020": DjiModel(
+        rx_base=0x204, tx_lo=0x1FE, tx_hi=0x2FE, id_max=7,
+        tx_raw_max=16384, tx_unit_max=3.0, tx_is_voltage=False,
+        rx_raw_max=16384, rx_current_max_a=3.0,
+    ),
+    # GM6020 电压控制：官方文档只规定 ±25000 raw，按额定 24 V 线性映射（±25000 ↔ ±24 V）
+    "GM6020_V": DjiModel(
+        rx_base=0x204, tx_lo=0x1FF, tx_hi=0x2FF, id_max=7,
+        tx_raw_max=25000, tx_unit_max=24.0, tx_is_voltage=True,
+        rx_raw_max=16384, rx_current_max_a=3.0,
+    ),
 }
 
 LK_TORQUE_ID = 0x280
@@ -66,26 +105,31 @@ def clamp(x: float, lo: float, hi: float) -> float:
 
 def dji_derive(model: str, motor_id: int):
     """由 型号+id 推导 (rx_id, tx_id, group, slot)。"""
-    rx_base, tx_lo, tx_hi, _, _, _ = DJI_MODELS[model]
-    rx = rx_base + motor_id
-    tx = tx_lo if motor_id <= 4 else tx_hi
+    m = DJI_MODELS[model]
+    rx = m.rx_base + motor_id
+    tx = m.tx_lo if motor_id <= 4 else m.tx_hi
     # 目标板 CAN_ID 是 11 位，rx 必须落在合法区间
     group = (rx - DJI_GROUP_BASE) // DJI_SLOTS
     slot = (rx - DJI_GROUP_BASE) % DJI_SLOTS
     return rx, tx, group, slot
 
 
-def dji_raw_factors(model: str, kt: float):
-    """返回 (nm_per_raw, raw_per_nm, raw_max)。"""
-    _, _, _, raw_max, cur_max_a, _ = DJI_MODELS[model]
-    a_per_raw = cur_max_a / raw_max
-    nm_per_raw = kt * a_per_raw
-    return nm_per_raw, 1.0 / nm_per_raw, float(raw_max)
+def dji_tx_factors(model: str, kt: float):
+    """返回 (发送侧物理量/raw, raw/物理量, raw_max)。
+
+    电流控制：物理量是 Nm，factor = Kt × A/raw；电压控制：物理量是 V，factor = V/raw。
+    """
+    m = DJI_MODELS[model]
+    unit_per_raw = m.tx_unit_max / m.tx_raw_max
+    if not m.tx_is_voltage:
+        unit_per_raw *= kt
+    return unit_per_raw, 1.0 / unit_per_raw, float(m.tx_raw_max)
 
 
-def dji_encode_torque(model: str, kt: float, torque: float) -> int:
-    _, raw_per_nm, raw_max = dji_raw_factors(model, kt)
-    raw = torque * raw_per_nm
+def dji_encode_ref(model: str, kt: float, ref: float) -> int:
+    """设定值（电流控制 Nm / 电压控制 V）→ int16 raw。"""
+    _, raw_per_unit, raw_max = dji_tx_factors(model, kt)
+    raw = ref * raw_per_unit
     # C 侧有 isfinite 守卫：NaN 的比较恒为假，不拦的话 cast 到 int16 是 UB
     if not math.isfinite(raw):
         raw = 0.0
@@ -97,8 +141,8 @@ def dji_decode_feedback(model: str, kt: float, b: bytes):
     enc = int.from_bytes(b[0:2], "big")
     rpm = int.from_bytes(b[2:4], "big", signed=True)
     cur = int.from_bytes(b[4:6], "big", signed=True)
-    _, _, _, raw_max, cur_max_a, _ = DJI_MODELS[model]
-    a_per_raw = cur_max_a / raw_max
+    m = DJI_MODELS[model]
+    a_per_raw = m.rx_current_max_a / m.rx_raw_max
     return {
         "position": enc * TAU / DJI_ENCODER_RES,
         "speed": rpm * TAU / 60.0,
@@ -132,7 +176,7 @@ def dji_group_send(group) -> dict:
         for slot, inst in enumerate(group.slots):
             if inst is None or inst.tx != tx:
                 continue                          # 不属于本 tx_id 的槽位必须留 0
-            entries[slot] = dji_encode_torque(inst.model, inst.kt, inst.ref_torque)
+            entries[slot] = dji_encode_ref(inst.model, inst.kt, inst.ref)
         frames[tx] = dji_tx_frame(entries)
     return frames
 
@@ -166,7 +210,7 @@ def lk_group_send(group) -> bytes:
     for slot, inst in enumerate(group.slots):
         if inst is None:
             continue
-        entries[slot] = lk_encode_torque(inst.kt, inst.ref_torque)
+        entries[slot] = lk_encode_torque(inst.kt, inst.ref)
     return lk_torque_frame(entries)
 
 
@@ -198,7 +242,7 @@ class Inst:
     model: str = "M3508"
     motor_id: int = 1
     kt: float = 1.0
-    ref_torque: float = 0.0
+    ref: float = 0.0
     tx: int = 0
     slot: int = 0
 
@@ -259,9 +303,9 @@ def note(msg):
 def dji_group_slot_exhaustive():
     """全型号 × 全 id：组/槽位/发送 ID 推导，且帧内字节位置 == 槽位。"""
     by_model = {}
-    for model, (rx_base, tx_lo, tx_hi, _, _, id_max) in DJI_MODELS.items():
+    for model, m in DJI_MODELS.items():
         seen_rx = {}
-        for mid in range(1, id_max + 1):
+        for mid in range(1, m.id_max + 1):
             rx, tx, group, slot = dji_derive(model, mid)
             assert 0 <= group <= 2, f"{model} id{mid}: 组越界 {group}"
             assert 0 <= slot < DJI_SLOTS, f"{model} id{mid}: 槽位越界 {slot}"
@@ -278,23 +322,38 @@ def dji_group_slot_exhaustive():
     # M3508 与 M2006 的 rx 集合完全相同（同族、只差电调），GM6020 从 0x205 起
     assert set(by_model["M3508"]) == set(by_model["M2006"]), "M3508/M2006 的 rx 集合应一致"
     assert min(by_model["GM6020"]) == 0x205, "GM6020 的 rx 应从 0x205 起"
+    # 同一台 GM6020 只换控制模式（电流/电压），反馈报文完全相同
+    assert set(by_model["GM6020"]) == set(by_model["GM6020_V"]), "GM6020 电流/电压控制的反馈 ID 应一致"
 
-    # 已知设计事实：M3508/M2006 id5-8 与 GM6020 id1-4 的 rx 完全重叠（都落组 1）。
-    # 因此同一条总线上不能同时挂"某型号 id5-8"与"GM6020 对应 id1-4"，
+    # GM6020_V 的发送帧：id1-4 → 0x1FF，id5-7 → 0x2FF（官方文档"电压控制"）
+    for mid in range(1, 5):
+        assert dji_derive("GM6020_V", mid)[1] == 0x1FF, f"GM6020_V id{mid} 应为电压帧 0x1FF"
+    for mid in range(5, 8):
+        assert dji_derive("GM6020_V", mid)[1] == 0x2FF, f"GM6020_V id{mid} 应为电压帧 0x2FF"
+    assert dji_derive("GM6020", 1)[1] == 0x1FE, "GM6020 电流帧应为 0x1FE"
+
+    # 已知设计事实：M3508/M2006 id5-8 与 GM6020/GM6020_V id1-4 的 rx 完全重叠（都落组 1）。
+    # 因此同一条总线上不能同时挂"某型号 id5-8"与"GM6020 系列对应 id1-4"，
     # 靠槽位占用检查拦（见 dji_slot_conflict_and_placement）。
-    overlap = set(by_model["M3508"]) & set(by_model["GM6020"])
-    assert overlap == set(range(0x205, 0x209)), f"跨族 rx 重叠集合不符预期: {sorted(hex(x) for x in overlap)}"
-    note(f"跨族 rx 重叠：{[hex(x) for x in sorted(overlap)]}（组 1，靠槽位占用拦冲突）")
+    for other in ("GM6020", "GM6020_V"):
+        overlap = set(by_model["M3508"]) & set(by_model[other])
+        assert overlap == set(range(0x205, 0x209)), f"M3508 与 {other} 的 rx 重叠集合不符预期"
+    note("跨族 rx 重叠：0x205~0x208（组 1，靠槽位占用拦冲突）")
 
-    # 组 1 必须同时容纳两个不同 tx_id 的系列（M3508 id5-8 与 GM6020 id1-4）
-    g1_tx = {dji_derive(m, i)[1] for m, ids in (("M3508", range(5, 9)), ("GM6020", range(1, 5))) for i in ids}
+    # 组 1 必须同时容纳两个不同 tx_id 的系列
+    # （M3508 id5-8 与 GM6020_V id1-4 都发 0x1FF，GM6020 id1-4 发 0x1FE）
+    g1_tx = {
+        dji_derive(m, i)[1]
+        for m, ids in (("M3508", range(5, 9)), ("GM6020", range(1, 5)), ("GM6020_V", range(1, 5)))
+        for i in ids
+    }
     assert g1_tx == {0x1FF, 0x1FE}, f"组 1 的 tx_id 集合异常: {[hex(x) for x in g1_tx]}"
     note(f"组 1 同时出现两个 tx_id: {sorted(hex(x) for x in g1_tx)}")
 
 
 @check
 def dji_slot_conflict_and_placement():
-    """同族跨型号 id 冲突被拦；不冲突的组合落不同 tx 帧。"""
+    """跨型号/跨控制模式的槽位冲突被拦；不冲突的组合按各自 tx 帧落位。"""
     # M3508 id5 与 GM6020 id1 都落 rx 0x205 → 槽位 0，第二个 Config 必须 -1
     a, b = Inst("M3508", 5), Inst("GM6020", 1)
     _, _, _, sa = dji_derive("M3508", 5)
@@ -304,25 +363,50 @@ def dji_slot_conflict_and_placement():
     assert group_config(g, a, 0, sa, dji_derive("M3508", 5)[1]) == 0
     assert group_config(g, b, 0, sb, dji_derive("GM6020", 1)[1]) == -1, "槽位冲突未被拒绝"
 
-    # M3508 id5（rx 0x205）与 GM6020 id3（rx 0x207）不冲突，且落不同 tx 帧
-    g2 = Group()
-    m, n = Inst("M3508", 5, kt=1.0), Inst("GM6020", 3, kt=1.0)
-    assert group_config(g2, m, 0, dji_derive("M3508", 5)[3], dji_derive("M3508", 5)[1]) == 0
-    assert group_config(g2, n, 0, dji_derive("GM6020", 3)[3], dji_derive("GM6020", 3)[1]) == 0
-    assert g2.member_count == 2
+    # 同 ID 的两个实例（一个电流控制、一个电压控制）反馈 ID 相同 → 落同一槽位，
+    # 第二个 Config 必须 -1（发送帧不同也不能区分同 ID 的两台电机）。
+    g_cross = Group()
+    cur = Inst("GM6020", 1)
+    v1 = Inst("GM6020_V", 1)
+    assert group_config(g_cross, cur, 0, dji_derive("GM6020", 1)[3], dji_derive("GM6020", 1)[1]) == 0
+    assert group_config(g_cross, v1, 0, dji_derive("GM6020_V", 1)[3], dji_derive("GM6020_V", 1)[1]) == -1, \
+        "GM6020 与 GM6020_V 同 id 的槽位冲突未被拒绝"
 
-    m.ref_torque = 20.0    # C620 @ Kt=1.0 → 20 A → 满量程 16384
-    n.ref_torque = 3.0     # GM6020 @ Kt=1.0 → 3 A → 满量程 16384
+    # 混合组：M3508 id5（0x1FF）+ GM6020 id2（0x1FE）+ GM6020_V id3（0x1FF），
+    # 槽位 0/1/2 互不冲突：M3508 与 GM6020_V 共帧 0x1FF，GM6020 单独 0x1FE。
+    g2 = Group()
+    m = Inst("M3508", 5, kt=1.0)
+    n = Inst("GM6020", 2, kt=1.0)
+    v = Inst("GM6020_V", 3, kt=1.0)
+    for inst in (m, n, v):
+        rx, tx, _, slot = dji_derive(inst.model, inst.motor_id)
+        assert group_config(g2, inst, 0, slot, tx) == 0, f"{inst.model} 加入混合组失败"
+    assert g2.member_count == 3
+
+    m.ref = 20.0    # C620 @ Kt=1.0 → 20 A → 满量程 16384
+    n.ref = 3.0     # GM6020 电流 @ Kt=1.0 → 3 A → 满量程 16384
+    v.ref = 24.0    # GM6020_V 电压 → 24 V → 满量程 25000
     frames = dji_group_send(g2)
     assert set(frames) == {0x1FF, 0x1FE}, f"混合组未分两帧: {[hex(x) for x in frames]}"
 
-    f3508 = dji_decode_tx_frame(frames[0x1FF])
-    f6020 = dji_decode_tx_frame(frames[0x1FE])
-    assert f3508[0] == 16384, f"0x1FF 槽0 应为 M3508 满量程，实为 {f3508[0]}"
-    assert all(f3508[s] == 0 for s in (1, 2, 3)), f"0x1FF 其它槽位必须为 0: {f3508}"
-    assert f6020[2] == 16384, f"0x1FE 槽2 应为 GM6020 满量程，实为 {f6020[2]}"
-    assert all(f6020[s] == 0 for s in (0, 1, 3)), f"0x1FE 其它槽位必须为 0: {f6020}"
-    note("混合组两帧各自只带本 tx_id 的槽位，其余恰为 0x00 0x00")
+    f1ff = dji_decode_tx_frame(frames[0x1FF])
+    f1fe = dji_decode_tx_frame(frames[0x1FE])
+    assert f1ff[0] == 16384, f"0x1FF 槽0 应为 M3508 满量程，实为 {f1ff[0]}"
+    assert f1ff[2] == 25000, f"0x1FF 槽2 应为 GM6020_V 满量程，实为 {f1ff[2]}"
+    assert all(f1ff[s] == 0 for s in (1, 3)), f"0x1FF 其它槽位必须为 0: {f1ff}"
+    assert f1fe[1] == 16384, f"0x1FE 槽1 应为 GM6020 满量程，实为 {f1fe[1]}"
+    assert all(f1fe[s] == 0 for s in (0, 2, 3)), f"0x1FE 其它槽位必须为 0: {f1fe}"
+    note("M3508+GM6020_V 共用 0x1FF 帧、GM6020 单独 0x1FE；各槽位其余恰为 0x00 0x00")
+
+    # 组 2：GM6020_V id5 → tx 0x2FF，只有槽位 0 有效（文档 DATA[6..7] = Null）
+    g3 = Group()
+    v5 = Inst("GM6020_V", 5, kt=1.0, ref=-12.0)
+    rx, tx, _, slot = dji_derive("GM6020_V", 5)
+    assert group_config(g3, v5, 0, slot, tx) == 0
+    assert tx == 0x2FF
+    f2ff = dji_decode_tx_frame(dji_group_send(g3)[0x2FF])
+    assert f2ff == {0: -12500, 1: 0, 2: 0, 3: 0}, f"0x2FF 落位错误: {f2ff}"
+    note("GM6020_V id5 → 0x2FF 槽0，D[6..7] 恒 0")
 
 
 @check
@@ -370,17 +454,30 @@ def slot_bookkeeping():
 
 @check
 def dji_encoding_bytes():
-    """DJI 控制帧大端编码、限幅、空槽位。"""
-    for model, kt, mid in (("M3508", 1.0, 1), ("M2006", 1.0, 1), ("GM6020", 1.0, 1)):
-        _, _, _, raw_max, cur_max_a, _ = DJI_MODELS[model]
-        # 满量程电流 → 满量程 raw
-        assert dji_encode_torque(model, kt, cur_max_a) == raw_max, f"{model} 满量程编码错误"
-        assert dji_encode_torque(model, kt, -cur_max_a) == -raw_max
+    """DJI 控制帧大端编码、限幅、空槽位（含 GM6020_V 电压量纲）。"""
+    for model, kt in (("M3508", 1.0), ("M2006", 1.0), ("GM6020", 1.0), ("GM6020_V", 1.0)):
+        m = DJI_MODELS[model]
+        full = m.tx_unit_max
+        # 满量程设定值 → 满量程 raw
+        assert dji_encode_ref(model, kt, full) == m.tx_raw_max, f"{model} 满量程编码错误"
+        assert dji_encode_ref(model, kt, -full) == -m.tx_raw_max
         # 超量程必须钳位，且钳位后仍在 int16 内
-        assert dji_encode_torque(model, kt, cur_max_a * 10) == raw_max
-        assert dji_encode_torque(model, kt, -cur_max_a * 10) == -raw_max
-        assert -32768 <= raw_max < 32768
-        note(f"{model}: ±{cur_max_a}A → ±{raw_max} raw，Kt=1.0")
+        assert dji_encode_ref(model, kt, full * 10) == m.tx_raw_max
+        assert dji_encode_ref(model, kt, -full * 10) == -m.tx_raw_max
+        assert -32768 <= m.tx_raw_max < 32768
+        unit = "V" if m.tx_is_voltage else "A"
+        note(f"{model}: ±{full}{unit} → ±{m.tx_raw_max} raw，Kt={kt}")
+
+    # GM6020_V 金标字节：±24V ↔ ±25000 raw（0x61A8 / 0x9E58），12V ↔ 12500（0x30D4）
+    assert dji_encode_ref("GM6020_V", 1.0, 24.0) == 25000
+    assert dji_encode_ref("GM6020_V", 1.0, -24.0) == -25000
+    assert dji_encode_ref("GM6020_V", 1.0, 12.0) == 12500
+    assert dji_tx_frame({0: 25000})[0:2] == b"\x61\xA8"
+    assert dji_tx_frame({0: -25000})[0:2] == b"\x9E\x58"
+    assert dji_tx_frame({0: 12500})[0:2] == b"\x30\xD4"
+    # 电压发送与 Kt 无关（Kt 只参与反馈扭矩换算）
+    assert dji_encode_ref("GM6020_V", 0.741, 24.0) == 25000
+    note("GM6020_V: 24V → 61A8，-24V → 9E58，12V → 30D4，与 Kt 无关")
 
     # 字节序：大端（MSB first），负数取补码
     assert dji_tx_frame({0: 0x1234})[0:2] == b"\x12\x34"
@@ -388,26 +485,27 @@ def dji_encoding_bytes():
     assert dji_tx_frame({0: -16384})[0:2] == b"\xC0\x00"
     assert dji_tx_frame({}) == b"\x00" * 8, "空组帧必须全 0"
     # 往返
-    for raw in (0, 1, -1, 8192, -8192, 16384, -16384, 32767, -32768):
+    for raw in (0, 1, -1, 8192, -8192, 16384, -16384, 25000, -25000, 32767, -32768):
         assert dji_decode_tx_frame(dji_tx_frame({2: raw}))[2] == raw
     note("大端 0x1234 → 12 34；-1 → FF FF；空组帧 8 字节全 0")
 
 
 @check
 def dji_roundtrip_monotonic():
-    """torque → raw → torque 往返误差在 1 LSB 之内，且单调不回绕。"""
-    for model, kt in (("M3508", 0.02), ("M2006", 0.01), ("GM6020", 0.05)):
-        nm_per_raw, _, raw_max = dji_raw_factors(model, kt)
+    """ref → raw → ref 往返误差在 0.5 LSB 之内，且单调不回绕。"""
+    for model, kt in (("M3508", 0.02), ("M2006", 0.01), ("GM6020", 0.05), ("GM6020_V", 0.741)):
+        unit_per_raw, _, raw_max = dji_tx_factors(model, kt)
+        unit = "V" if DJI_MODELS[model].tx_is_voltage else "Nm"
         prev = None
-        for torque in [x * 0.1 for x in range(-200, 201)]:
-            raw = dji_encode_torque(model, kt, torque)
-            back = raw * nm_per_raw
+        for ref in [x * 0.1 for x in range(-300, 301)]:
+            raw = dji_encode_ref(model, kt, ref)
+            back = raw * unit_per_raw
             if prev is not None:
-                assert back >= prev - 1e-12, f"{model}: 往返非单调 @{torque}"
+                assert back >= prev - 1e-12, f"{model}: 往返非单调 @{ref}"
             prev = back
-            if abs(torque) <= raw_max * nm_per_raw:
-                assert abs(back - torque) <= nm_per_raw * 0.5 + 1e-9, f"{model}: 往返误差超 0.5 LSB @{torque}"
-        note(f"{model} Kt={kt}: 往返误差 ≤ 0.5 LSB（{nm_per_raw:.3e} Nm/LSB）")
+            if abs(ref) <= raw_max * unit_per_raw:
+                assert abs(back - ref) <= unit_per_raw * 0.5 + 1e-9, f"{model}: 往返误差超 0.5 LSB @{ref}"
+        note(f"{model} Kt={kt}: 往返误差 ≤ 0.5 LSB（{unit_per_raw:.3e} {unit}/LSB）")
 
 
 @check
@@ -427,7 +525,13 @@ def dji_feedback_golden():
     d2 = dji_decode_feedback("M3508", 1.0, neg)
     assert abs(d2["current"] + 20.0) < 1e-6, d2["current"]
     assert abs(d2["position"]) < 1e-12 and abs(d2["speed"]) < 1e-12
-    note("DJI 解码：enc 4096→π、60rpm→2π、0x2000→10A、0xFB→-5℃、0xC000→-20A")
+
+    # GM6020 电流/电压控制的反馈量纲相同：0x2000 = 8192 → 3A×8192/16384 = 1.5A
+    for model in ("GM6020", "GM6020_V"):
+        d3 = dji_decode_feedback(model, 0.741, frame)
+        assert abs(d3["current"] - 1.5) < 1e-6, f"{model} current={d3['current']}"
+        assert abs(d3["torque"] - 1.5 * 0.741) < 1e-6, f"{model} torque={d3['torque']}"
+    note("DJI 解码：enc 4096→π、60rpm→2π、0x2000→10A(M3508)/1.5A(GM6020)、0xFB→-5℃、0xC000→-20A")
 
 
 @check
@@ -466,8 +570,8 @@ def lk_group_send_layout():
     insts[1] = None                      # 模拟槽位 1 被释放（换槽/未配置）
     g.slots[1] = None
     g.member_count = 3
-    insts[0].ref_torque = 2.8
-    insts[2].ref_torque = -2.8
+    insts[0].ref = 2.8
+    insts[2].ref = -2.8
     frame = lk_group_send(g)
     assert frame[0:2] == struct.pack("<h", 1241), "槽 0 落位错误"
     assert frame[2:4] == b"\x00\x00", "空槽 1 必须为 0"
@@ -499,17 +603,24 @@ def lk_feedback_and_echo():
 @check
 def math_no_nan_or_overflow():
     """异常输入不得产生 NaN/Inf，也不得溢出 int16。"""
-    for model, kt in (("M3508", 0.02), ("M2006", 0.01), ("GM6020", 0.05)):
-        _, _, raw_max = dji_raw_factors(model, kt)
+    for model, kt in (("M3508", 0.02), ("M2006", 0.01), ("GM6020", 0.05), ("GM6020_V", 0.741)):
+        _, _, raw_max = dji_tx_factors(model, kt)
         for bad in (float("inf"), float("-inf"), float("nan"), 1e30, -1e30):
-            raw = dji_encode_torque(model, kt, bad)
+            raw = dji_encode_ref(model, kt, bad)
             assert -32768 <= raw <= 32767, f"{model} 输入 {bad} 溢出 int16: {raw}"
-        assert abs(dji_encode_torque(model, kt, float("nan"))) <= raw_max
+        assert abs(dji_encode_ref(model, kt, float("nan"))) <= raw_max
     for bad in (float("inf"), float("-inf"), float("nan"), 1e30):
         assert abs(lk_encode_torque(0.28, bad)) <= LK_RAW_MAX
     note("±inf/NaN/1e30 一律钳位到量程，无 int16 溢出")
 
     # 除零守卫：Kt 必须 > 0（C 侧 Config 已拒绝 <= 0）
+    for kt in (0.0, -1.0):
+        try:
+            dji_tx_factors("M3508", kt)
+            raised = False
+        except ZeroDivisionError:
+            raised = True
+        assert raised or kt < 0, "Kt=0 应被 Config 拒绝（不应走到换算）"
     for kt in (0.0, -1.0):
         try:
             lk_raw_per_nm(kt)

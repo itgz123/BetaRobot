@@ -1,10 +1,14 @@
 /**
  * @file drv_djimotor_broadcast.c
- * @brief DJI 电机（M3508 / M2006 / GM6020）纯协议广播驱动实现（一拖四组帧）
+ * @brief DJI 电机（M3508 / M2006 / GM6020 / GM6020_V）纯协议广播驱动实现（一拖四组帧）
  * @author TRW
  * @date 2026-09-21
  *
  * @note 职责边界见 drv_djimotor_broadcast.h：只做字节 ↔ 物理量，不做闭环/滤波/方向/累加/零点
+ *
+ * @note **两种发送量纲**：电流控制型号的设定值是扭矩 (Nm)，按 Kt 换成电流 raw；
+ *       GM6020_V 的设定值是电压 (V)，直接换成电压 raw（不经过 Kt）。
+ *       反馈侧不受影响：两种 GM6020 都回"实际转矩电流"，统一按 ±16384 ↔ ±3 A 解。
  *
  * @note **大端陷阱**：DJI 总线是大端（MSB first），而 Cortex-M 是小端。
  *       打包/解析一律用显式字节移位，绝不把控制帧建模成 int16_t[4] 之类的联合体
@@ -40,18 +44,32 @@ LOG_INSTANCE_DEF(g_drv_djimotor_bc_log, "drv_djimotor_bc", DRV_DJIMOTOR_BC_LOG_L
 #define DRV_DJI_ENCODER_TO_RAD (DRV_DJI_TWO_PI / 8192.0f) // 编码器原始值 → rad
 #define DRV_DJI_RPM_TO_RADPS (DRV_DJI_TWO_PI / 60.0f)     // 转速 rpm → rad/s
 
+/* GM6020 电压控制满量程电压：官方文档只规定 raw 范围 ±25000，未给 V↔raw 比例；
+ * 默认按额定 24 V 线性映射（±25000 ↔ ±24 V）。
+ * 需要"1 raw = 1 mV"之类的其它标定时，在 app_cfg.h 里覆盖本宏（如 25.0f）即可。 */
+#ifndef DRV_DJI_GM6020_V_FULL_SCALE_V
+#define DRV_DJI_GM6020_V_FULL_SCALE_V 24.0f
+#endif
+
 /*============================================
  *              电机参数表
  *
- * rx_id_base + tx_id 只由型号决定；电流量程差异同样只由型号决定
- * （raw 不同、安培数不同，二者的比值即 A/raw）。
+ * rx_id_base / tx_id / 发送量程 / 反馈电流量程 只由型号决定。
+ * 发送侧分两类：
+ *   - 电流控制（M3508/M2006/GM6020）：设定值 Nm，raw = Nm / (Kt × A/raw)
+ *   - 电压控制（GM6020_V）          ：设定值 V， raw = V / (V/raw)，不经过 Kt
+ * 反馈侧两类 GM6020 都回"实际转矩电流"，统一按 ±16384 ↔ ±3 A 解。
  *============================================*/
 typedef struct
 {
-    uint16_t rx_id_base; // 反馈 ID 基址：rx_id = rx_id_base + motor_id
-    uint16_t tx_id[2];   // 控制帧 ID：tx_id[0] 用于 id1-4，tx_id[1] 用于 id5-8
-    float raw_max;       // 电流原始值量程（±raw_max）
-    float current_max_a; // 对应的安培数（±current_max_a）
+    uint16_t rx_id_base;    // 反馈 ID 基址：rx_id = rx_id_base + motor_id
+    uint16_t tx_id[2];      // 控制帧 ID：tx_id[0] 用于 id1-4，tx_id[1] 用于 id5-8
+    uint8_t id_max;         // 合法 ID 上限（1~id_max）
+    uint8_t tx_is_voltage;  // 发送侧设定值单位：1=电压 (V)，0=扭矩 (Nm)
+    float tx_raw_max;       // 发送侧 ±raw 量程
+    float tx_unit_max;      // 发送侧满量程物理量：电压控制 = V；电流控制 = A（乘 Kt 前）
+    float rx_raw_max;       // 反馈电流 ±raw 量程
+    float rx_current_max_a; // 反馈电流满量程 (A)
 } DrvDJIMotorBroadcastParams_s;
 
 static const DrvDJIMotorBroadcastParams_s s_dji_params[DRV_DJI_MODEL_NUM] = {
@@ -59,22 +77,47 @@ static const DrvDJIMotorBroadcastParams_s s_dji_params[DRV_DJI_MODEL_NUM] = {
         {
             .rx_id_base = 0x200u,
             .tx_id = {0x200u, 0x1FFu},
-            .raw_max = 16384.0f,
-            .current_max_a = 20.0f,
+            .id_max = 8u,
+            .tx_is_voltage = 0u,
+            .tx_raw_max = 16384.0f,
+            .tx_unit_max = 20.0f,
+            .rx_raw_max = 16384.0f,
+            .rx_current_max_a = 20.0f,
         },
     [DRV_DJI_MODEL_M2006] =
         {
             .rx_id_base = 0x200u,
             .tx_id = {0x200u, 0x1FFu},
-            .raw_max = 10000.0f,
-            .current_max_a = 10.0f,
+            .id_max = 8u,
+            .tx_is_voltage = 0u,
+            .tx_raw_max = 10000.0f,
+            .tx_unit_max = 10.0f,
+            .rx_raw_max = 10000.0f,
+            .rx_current_max_a = 10.0f,
         },
     [DRV_DJI_MODEL_GM6020] =
         {
             .rx_id_base = 0x204u,
             .tx_id = {0x1FEu, 0x2FEu},
-            .raw_max = 16384.0f,
-            .current_max_a = 3.0f,
+            .id_max = 7u,
+            .tx_is_voltage = 0u,
+            .tx_raw_max = 16384.0f,
+            .tx_unit_max = 3.0f,
+            .rx_raw_max = 16384.0f,
+            .rx_current_max_a = 3.0f,
+        },
+    /* GM6020 电压控制：raw 范围 ±25000，满量程电压由 DRV_DJI_GM6020_V_FULL_SCALE_V 决定
+     * （默认 24 V 额定电压；实际输出电压随母线电压缩放）。 */
+    [DRV_DJI_MODEL_GM6020_V] =
+        {
+            .rx_id_base = 0x204u,
+            .tx_id = {0x1FFu, 0x2FFu},
+            .id_max = 7u,
+            .tx_is_voltage = 1u,
+            .tx_raw_max = 25000.0f,
+            .tx_unit_max = DRV_DJI_GM6020_V_FULL_SCALE_V,
+            .rx_raw_max = 16384.0f,
+            .rx_current_max_a = 3.0f,
         },
 };
 
@@ -207,12 +250,12 @@ int8_t DrvDJIMotorBroadcastConfig(DrvDJIMotorBroadcast_s *inst, const DrvDJIMoto
     if (cfg->torque_constant <= 0.0f)
         return -1;
 
-    /* GM6020 只有 ID 1~7（8 号会和 0x20C 之外的保留区冲突） */
-    uint8_t id_max = (cfg->model == DRV_DJI_MODEL_GM6020) ? 7u : 8u;
-    if (cfg->motor_id < 1u || cfg->motor_id > id_max)
-        return -1;
-
+    /* 型号参数表在边界检查之后再取，下面所有推导都来自它 */
     const DrvDJIMotorBroadcastParams_s *params = &s_dji_params[cfg->model];
+
+    /* GM6020/GM6020_V 只有 ID 1~7（8 号会和 0x20C 之外的保留区冲突） */
+    if (cfg->motor_id < 1u || cfg->motor_id > params->id_max)
+        return -1;
 
     uint16_t rx_id = (uint16_t)(params->rx_id_base + cfg->motor_id);
     uint16_t tx_id = params->tx_id[(cfg->motor_id - 1u) / 4u];
@@ -225,7 +268,8 @@ int8_t DrvDJIMotorBroadcastConfig(DrvDJIMotorBroadcast_s *inst, const DrvDJIMoto
         return -1;
 
     /* 槽位冲突：空 → 占；属于自己 → 原地更新；别人 → 拒绝
-     * （同族 id 冲突靠这里拦：M3508 id5 与 GM6020 id1 都落 rx 0x205 / 槽位 0） */
+     * （同族 id 冲突靠这里拦：M3508 id5 与 GM6020 id1 都落 rx 0x205 / 槽位 0；
+     *   GM6020_V id1-4 与 M3508/M2006 id5-8 共用 0x1FF，也是同 id 才冲突） */
     if (group->slots[slot] && group->slots[slot] != inst)
         return -1;
 
@@ -251,14 +295,21 @@ int8_t DrvDJIMotorBroadcastConfig(DrvDJIMotorBroadcast_s *inst, const DrvDJIMoto
             return -1;
     }
 
-    /* 协议映射：预计算 raw ↔ 物理量换算因子 */
+    /* 协议映射：预计算 raw ↔ 物理量换算因子
+     * 发送侧：电流控制先把 A/raw 乘 Kt 变成 Nm/raw；电压控制直接用 V/raw。
+     * 反馈侧：两种 GM6020 都是 ±3 A ↔ ±16384，与发送模式无关。 */
     DrvDJIMotorBroadcastProtocolMap_s *map = &inst->proto_map;
 
+    float tx_unit_per_raw = params->tx_unit_max / params->tx_raw_max;
+    if (!params->tx_is_voltage)
+        tx_unit_per_raw *= cfg->torque_constant;
+
     map->torque_constant = cfg->torque_constant;
-    map->raw_max = params->raw_max;
-    map->a_per_lsb = params->current_max_a / params->raw_max;
+    map->tx_raw_max = params->tx_raw_max;
+    map->tx_unit_per_raw = tx_unit_per_raw;
+    map->inv_tx_unit_per_raw = 1.0f / tx_unit_per_raw;
+    map->a_per_lsb = params->rx_current_max_a / params->rx_raw_max;
     map->nm_per_lsb = cfg->torque_constant * map->a_per_lsb;
-    map->inv_nm_per_lsb = 1.0f / map->nm_per_lsb;
     map->encoder_to_rad = DRV_DJI_ENCODER_TO_RAD;
     map->rpm_to_radps = DRV_DJI_RPM_TO_RADPS;
 
@@ -283,9 +334,9 @@ int8_t DrvDJIMotorBroadcastConfig(DrvDJIMotorBroadcast_s *inst, const DrvDJIMoto
     inst->group = group;
     inst->slot = slot;
 
-    /* 状态清零（无使能开关，扭矩一律归零：重新绑定/换槽后必须重新 SetRef 才会再输出；
+    /* 状态清零（无使能开关，设定值一律归零：重新绑定/换槽后必须重新 SetRef 才会再输出；
      * 双缓冲清零后 GetData 在收到首帧前自然返回全 0） */
-    inst->ref_torque = 0.0f;
+    inst->ref = 0.0f;
     memset(inst->data, 0, sizeof(inst->data));
     inst->data_idx = 0;
 
@@ -310,13 +361,13 @@ int8_t DrvDJIMotorBroadcastConfig(DrvDJIMotorBroadcast_s *inst, const DrvDJIMoto
 }
 
 /*============================================
- *              扭矩设定
+ *              设定值
  *============================================*/
-void DrvDJIMotorBroadcastSetRef(DrvDJIMotorBroadcast_s *inst, float torque)
+void DrvDJIMotorBroadcastSetRef(DrvDJIMotorBroadcast_s *inst, float ref)
 {
     if (!inst)
         return;
-    inst->ref_torque = torque;
+    inst->ref = ref;
 }
 
 /*============================================
@@ -329,8 +380,10 @@ void DrvDJIMotorBroadcastSetRef(DrvDJIMotorBroadcast_s *inst, float torque)
  * @note 按 rx_id 分组时，组 1（rx 0x205~0x208）可能同时挂：
  *         - M3508/M2006 id5-8 → tx 0x1FF
  *         - GM6020 id1-4      → tx 0x1FE
- *       两者 rx 不冲突可以共组，但**不能共帧**（帧 ID 不同），故按 tx_id 分别发。
- *       tx_id 不匹配的槽位必须留 0，否则会把一个电机的电流写进另一型号的帧里。
+ *         - GM6020_V id1-4    → tx 0x1FF（与 M3508/M2006 id5-8 共帧，同 id 才冲突）
+ *       rx 不冲突可以共组；帧 ID 不同的（0x1FF 与 0x1FE）按 tx_id 分别发。
+ *       同 tx_id 的不同型号共用一帧，各自按本型号的量纲换算后写自己的通道。
+ *       tx_id 不匹配的槽位必须留 0，否则会把一个电机的设定值写进另一型号的帧里。
  */
 void DrvDJIMotorBroadcastGroupSend(DrvDJIMotorBroadcastGroup_s *group)
 {
@@ -381,14 +434,15 @@ void DrvDJIMotorBroadcastGroupSend(DrvDJIMotorBroadcastGroup_s *group)
             {
                 const DrvDJIMotorBroadcastProtocolMap_s *map = &inst->proto_map;
 
-                /* Nm → 电流原始值，先钳位再四舍五入（保证钳位后的值不会溢出 int16） */
-                float raw_f = inst->ref_torque * map->inv_nm_per_lsb;
+                /* 设定值 → 电调 raw（电流控制：Nm；电压控制：V），先钳位再四舍五入
+                 * （保证钳位后的值不会溢出 int16） */
+                float raw_f = inst->ref * map->inv_tx_unit_per_raw;
                 if (!isfinite(raw_f))
                     raw_f = 0.0f;
-                if (raw_f < -map->raw_max)
-                    raw_f = -map->raw_max;
-                else if (raw_f > map->raw_max)
-                    raw_f = map->raw_max;
+                if (raw_f < -map->tx_raw_max)
+                    raw_f = -map->tx_raw_max;
+                else if (raw_f > map->tx_raw_max)
+                    raw_f = map->tx_raw_max;
 
                 raw = (int16_t)(raw_f >= 0.0f ? raw_f + 0.5f : raw_f - 0.5f);
             }

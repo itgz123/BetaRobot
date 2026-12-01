@@ -1,11 +1,12 @@
 /**
  * @file drv_djimotor_broadcast.h
- * @brief DJI 电机（M3508 / M2006 / GM6020）纯协议广播驱动（一拖四组帧）
+ * @brief DJI 电机（M3508 / M2006 / GM6020 / GM6020_V）纯协议广播驱动（一拖四组帧）
  * @author TRW
  * @date 2026-09-21
  *
  * @note **纯协议**：本模块只负责"字节 ↔ 物理量"的映射和收发。
- *       - 发：把组内各电机的扭矩换算成电调电流原始值，按 rx_id 分组组帧下发
+ *       - 发：把组内各电机的设定值换算成电调原始值（电流控制型号：扭矩 Nm → 电流 raw；
+ *             GM6020_V 电压控制：电压 V → 电压 raw），按 rx_id 分组组帧下发
  *       - 收：把反馈帧解成位置/速度/电流/扭矩/温度/错误码
  *       不做闭环（PID 在 lib_axis 等算法层，app 负责把算法输出接到 SetRef）；
  *       不做滤波、不做方向取反、不做多圈累加、不做零点偏置——这些是"跨帧推断/策略"，
@@ -16,17 +17,30 @@
  *       （本层由带基类的旧 drv_motor 重写为纯协议版，app 已全部切到 drv + drvlib）。
  *
  * @note 协议：CAN 标准帧 11 位 ID，8 字节帧，**大端**（MSB first）。
- *       控制帧一帧携带 4 个电机的 int16 电流原始值；反馈帧每电机各自回复。
+ *       控制帧一帧携带 4 个电机的 int16 原始值（电流或电压，由型号决定）；
+ *       反馈帧每电机各自回复。
+ *
+ * @note **GM6020 有两种 CAN 控制模式，对应两个型号**（见官方文档"CAN 通信协议"）：
+ *       - DRV_DJI_MODEL_GM6020  ：电流控制，tx 0x1FE/0x2FE，±16384 raw ↔ ±3 A
+ *       - DRV_DJI_MODEL_GM6020_V：电压控制，tx 0x1FF/0x2FF，±25000 raw ↔ ±24 V（额定）
+ *       两者反馈帧完全相同（rx 0x204+ID，电流 ±3 A ↔ ±16384）。
+ *       GM6020_V 的满量程电压默认按额定 24 V 线性映射，可在 app_cfg.h 中用
+ *       `DRV_DJI_GM6020_V_FULL_SCALE_V` 覆盖（官方文档只给 raw 范围，未给 V↔raw 比例）。
+ *       ⚠ 电压控制要求电机已在 RoboMaster Assistant 中关闭电流环（固件 ≥1.0.11.2）；
+ *         若电机仍处于电流控制模式，会拒绝 0x1FF 电压指令（指示灯橙灯常亮，
+ *         见文档"指示灯描述"）。
  *
  * @note **分组策略（按 rx_id 分组，无接收 ID 冲突）**：
  *       - 组 0：rx_id 0x201~0x204（M3508/M2006 id1-4，tx 0x200）
- *       - 组 1：rx_id 0x205~0x208（M3508/M2006 id5-8 tx 0x1FF，或 GM6020 id1-4 tx 0x1FE）
- *       - 组 2：rx_id 0x209~0x20B（GM6020 id5-7，tx 0x2FE）
+ *       - 组 1：rx_id 0x205~0x208（M3508/M2006 id5-8 tx 0x1FF；GM6020 id1-4 tx 0x1FE；
+ *               GM6020_V id1-4 tx 0x1FF——与 C620/C610 id5-8 共用 0x1FF 帧，
+ *               帧内通道号 = (id-1)%4，故只有同 id 才冲突，由槽位占用检查拦）
+ *       - 组 2：rx_id 0x209~0x20B（GM6020 id5-7 tx 0x2FE；GM6020_V id5-7 tx 0x2FF）
  *       组 1 可能同时挂两种 tx_id，故 GroupSend 按不同 tx_id 分别发帧（见 .c）。
  *
  * @note **本模块没有使能/失能接口**（广播模式无协议级使能帧）：
- *       扭矩完全由 SetRef 决定，停机 = SetRef(0) 后调一次 GroupSend。
- *       Config 会把 ref_torque 清零，重新绑定/换槽后必须重新 SetRef 才会再输出扭矩。
+ *       设定值完全由 SetRef 决定，停机 = SetRef(0) 后调一次 GroupSend。
+ *       Config 会把 ref 清零，重新绑定/换槽后必须重新 SetRef 才会再输出。
  */
 
 #ifndef DRV_DJIMOTOR_BROADCAST_H
@@ -46,7 +60,7 @@
 typedef struct DrvDJIMotorBroadcast DrvDJIMotorBroadcast_s;
 typedef struct DrvDJIMotorBroadcastGroup DrvDJIMotorBroadcastGroup_s;
 
-/* 0x200/0x204 系一帧 CAN 固定携带 4 个电机 */
+/* 控制帧按 4 槽组帧（0x2FF 只挂 id5-7，第 4 槽填 0/null） */
 #define DRV_DJI_BC_SLOTS 4u
 
 /*============================================
@@ -54,13 +68,14 @@ typedef struct DrvDJIMotorBroadcastGroup DrvDJIMotorBroadcastGroup_s;
  *
  * @note 不复用旧电机基类的 DJIModel_e：那会拖进 MotorBase_s /
  *       虚函数表 / PID，破坏"无基类、纯协议"的约定。
- *       型号只决定"电调电流量程 + ID 基址 + tx_id"，是协议项。
+ *       型号只决定"发送量程/单位 + 反馈电流量程 + ID 基址 + tx_id"，是协议项。
  *============================================*/
 typedef enum : uint8_t
 {
-    DRV_DJI_MODEL_M3508 = 0, // C620 电调，±16384 raw = ±20 A
-    DRV_DJI_MODEL_M2006,     // C610 电调，±10000 raw = ±10 A
-    DRV_DJI_MODEL_GM6020,    // 内置电调，±16384 raw = ±3 A
+    DRV_DJI_MODEL_M3508 = 0, // C620 电调，电流控制：±16384 raw = ±20 A
+    DRV_DJI_MODEL_M2006,     // C610 电调，电流控制：±10000 raw = ±10 A
+    DRV_DJI_MODEL_GM6020,    // 内置电调，电流控制：±16384 raw = ±3 A（tx 0x1FE/0x2FE）
+    DRV_DJI_MODEL_GM6020_V,  // 内置电调，电压控制：±25000 raw = ±24 V（tx 0x1FF/0x2FF）
     DRV_DJI_MODEL_NUM,
 } DrvDJIModel_e;
 
@@ -146,12 +161,14 @@ _Static_assert(((0x201u - 0x201u) % DRV_DJI_BC_SLOTS) == 0u && ((0x208u - 0x201u
  */
 typedef struct
 {
-    float torque_constant; // Kt (Nm/A)，用户标定
-    float raw_max;         // 电调电流原始值量程（±raw_max），发送限幅用
+    float torque_constant; // Kt (Nm/A)，用户标定（GM6020_V 只用于反馈扭矩换算）
 
-    float a_per_lsb;      // = current_max_a / raw_max，电流原始值 → A
-    float nm_per_lsb;     // = Kt * a_per_lsb，电流原始值 → Nm
-    float inv_nm_per_lsb; // = 1 / nm_per_lsb，Nm → 电流原始值
+    float tx_raw_max;          // 发送侧量程（±raw），限幅用
+    float tx_unit_per_raw;     // 发送侧物理量/raw：Nm/raw（电流控制）或 V/raw（电压控制）
+    float inv_tx_unit_per_raw; // = 1 / tx_unit_per_raw
+
+    float a_per_lsb;      // = rx_current_max_a / rx_raw_max，反馈电流 raw → A
+    float nm_per_lsb;     // = Kt * a_per_lsb，反馈电流 raw → Nm
 
     float encoder_to_rad; // = 2π / 8192，编码器原始值 → rad
     float rpm_to_radps;   // = 2π / 60，转速 rpm → rad/s
@@ -165,6 +182,9 @@ typedef struct
  * @note  都是**协议原始量**：未累加、未偏置、未取反、未滤波。
  *        position 是单圈绝对值，只在 [0, 2π) 一个机械圈内（14 位编码器回绕），
  *        需要多圈累加请由 app/算法层自己做。
+ * @note  current/torque 来自反馈帧的"实际转矩电流"字段，**与发送模式无关**：
+ *        无论电机被配置成电流控制还是电压控制，反馈电流量程都是 ±3 A ↔ ±16384
+ *        （GM6020 系列），M3508/M2006 用各自的电调量程。
  */
 typedef struct
 {
@@ -190,16 +210,17 @@ struct DrvDJIMotorBroadcast
     /* 无 tx_fail：单电机实例没有发送口（发送挂在组上），失败计数只在 Group 的 tx_fail 里 */
 
     /* 标识 */
-    DrvDJIModel_e model; // 型号（决定电流量程与 ID 基址）
-    uint8_t motor_id;    // 电机 ID（M3508/M2006: 1~8；GM6020: 1~7）
+    DrvDJIModel_e model; // 型号（决定发送量程/单位、反馈电流量程与 ID 基址）
+    uint8_t motor_id;    // 电机 ID（M3508/M2006: 1~8；GM6020/GM6020_V: 1~7）
     uint16_t rx_id;      // = rx_id_base + motor_id，反馈帧 ID
     uint16_t tx_id;      // 控制帧 ID（同族 id1-4 与 id5-8 不同）
 
     /* 协议映射 */
     DrvDJIMotorBroadcastProtocolMap_s proto_map;
 
-    /* 控制量（纯扭矩，无使能开关） */
-    float ref_torque; // 设定扭矩 (Nm)，由 SetRef 写入，GroupSend 打包下发
+    /* 控制量（纯设定值，无使能开关）
+     * 单位随型号：电流控制型号 = 扭矩 (Nm)；GM6020_V = 电压 (V) */
+    float ref; // 由 SetRef 写入，GroupSend 打包下发
 
     /* 组链接 */
     DrvDJIMotorBroadcastGroup_s *group; // 所属组（Config 绑定，NULL=未绑定）
@@ -244,9 +265,9 @@ typedef struct
     BoardCAN_e can_e; // 板载 CAN 枚举（用于查找硬件映射）
 
     DrvDJIModel_e model; // 型号
-    uint8_t motor_id;    // 电机 ID（M3508/M2006: 1~8；GM6020: 1~7）
+    uint8_t motor_id;    // 电机 ID（M3508/M2006: 1~8；GM6020/GM6020_V: 1~7）
 
-    float torque_constant; // 转矩常数 (Nm/A)，必须 > 0
+    float torque_constant; // 转矩常数 (Nm/A)，必须 > 0（GM6020_V 只用于反馈扭矩换算）
 
     /* daemon 设置 */
     uint16_t reload_count;            // 重载值（喂狗超时阈值），0=禁用
@@ -290,16 +311,23 @@ int8_t DrvDJIMotorBroadcastRegister(DrvDJIMotorBroadcast_s *inst);
 int8_t DrvDJIMotorBroadcastConfig(DrvDJIMotorBroadcast_s *inst, const DrvDJIMotorBroadcastConfig_s *cfg);
 
 /**
- * @brief 设置扭矩设定值 (Nm)
+ * @brief 设置设定值
+ * @param inst 电机实例
+ * @param ref  设定值，**单位由 Config 的 model 决定**：
+ *             - 电流控制型号（M3508/M2006/GM6020）：扭矩 (Nm)
+ *             - GM6020_V（电压控制）：电压 (V)，按额定 24 V 线性映射（±25000 raw ↔ ±24 V）
  * @note  仅记录，不下发；需再调一次 DrvDJIMotorBroadcastGroupSend()
  * @note  方向取反（安装镜像）由调用方自己做，本模块不做 motor_direction
+ * @note  混组时每个槽位按各自型号的换算因子打包，互不影响
+ * @note  lib_motor 等算法层输出的是**电流 (A)**；驱动 GM6020_V 时需由 app 自行换算成
+ *        电压 (V)（本层只做协议映射，不做 V/I 物理换算）
  */
-void DrvDJIMotorBroadcastSetRef(DrvDJIMotorBroadcast_s *inst, float torque);
+void DrvDJIMotorBroadcastSetRef(DrvDJIMotorBroadcast_s *inst, float ref);
 
 /**
  * @brief 发送一组控制帧（每个控制周期对该组调用一次）
- * @note  组内按出现过的不同 tx_id 分别发帧（组 1 可混挂 id5-8 与 GM6020）；
- *        不属于该 tx_id 的槽位一律填 0，未占用槽位填 0。
+ * @note  组内按出现过的不同 tx_id 分别发帧（组 1 可混挂 M3508 id5-8 / GM6020 /
+ *        GM6020_V）；不属于该 tx_id 的槽位一律填 0，未占用槽位填 0。
  * @note  重复调用 = 重复占总线，一个控制周期只调一次。
  * @note  组内成员数为 0 时直接返回。
  */
