@@ -400,7 +400,17 @@ void BMI088KalmanUpdate(BMI088KalmanInstance *inst)
          * 只跳过对应轴的加速度计量测，陀螺预报/积分照常。 */
         const uint8_t roll_meas_ok = (uint8_t)((meas_ok != 0u) && (inst->acc_reject_roll == 0u));
         const uint8_t pitch_meas_ok = (uint8_t)((meas_ok != 0u) && (inst->acc_reject_pitch == 0u));
-        inst->euler.roll = KalmanAxisStep(inst->kf_roll, roll_rate, dt, inst, roll_meas_ok, acc_roll, r_now);
+        /* 倒装（IMU z 朝下）时 roll≈±π，加速度计反算的 roll 会在 +π/−π 之间跳变。
+         * KF 的残差是线性的 z−Hx，不认识角度周期性：一次 2π 的跳变会被当成
+         * 真实误差，把 roll 从 π 拉到 0（等于把倒装当成正装），进而让 yaw_rate
+         * 的符号也翻转。这里把量测搬到离当前估计最近的分支上；正装（roll≈0）时
+         * 该操作是恒等变换。 */
+        float roll_meas = acc_roll;
+        if (roll_meas_ok != 0u)
+        {
+            roll_meas = inst->euler.roll + Lib_Math_WrapAngleNegPIToPI(acc_roll - inst->euler.roll);
+        }
+        inst->euler.roll = KalmanAxisStep(inst->kf_roll, roll_rate, dt, inst, roll_meas_ok, roll_meas, r_now);
         inst->euler.pitch = KalmanAxisStep(inst->kf_pitch, pitch_rate, dt, inst, pitch_meas_ok, acc_pitch, r_now);
         inst->acc_reject_roll = 0u;
         inst->acc_reject_pitch = 0u;
