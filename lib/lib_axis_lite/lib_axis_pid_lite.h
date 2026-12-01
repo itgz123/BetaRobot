@@ -53,26 +53,32 @@ typedef enum : uint8_t
  *============================================*/
 typedef struct
 {
-    AxisLiteStage_e stage;              // 控制阶段
-    AxisLiteParams_s params;            // 轴参数
-    ChirpParam_s chirp_params;          // 扫频参数
-    SineParam_s sine_params;            // 正弦参数
-    MultiSineParam_s multi_sine_params; // 多正弦叠加参数
-    PIDInstance pos_pid;                // 位置环 PID（输出 = 速度设定值）
-    PIDInstance vel_pid;                // 速度环 PID（输出 = 力矩）
-    uint32_t delay_ms;                  // 延时时间 (ms)
-    uint64_t init_time_us;              // 初始化时间戳 (us)
-    uint64_t last_calc_us;              // 上次计算时间戳 (us)，用于自动计算 dt
-    uint8_t init_flag;                  // init_time_us 初始化标志，0=未初始化
-    uint8_t calc_flag;                  // last_calc_us 初始化标志，0=首帧 dt=0
-    uint8_t pid_seeded;                 // PID 微分状态已播种标志，0=首次闭环需播种
-    float dt_max;                       // 单帧 dt 上限 (s)，<=0 不钳位
-    uint8_t vofa_enable;                // VOFA 输出使能位掩码，见 AxisPidLiteVofa_e
-    uint8_t vofa_base_ch;               // 基础变量块起始通道，占 base_ch ~ base_ch+11，最小为 1
-    uint8_t vofa_pos_pid_base_ch;       // 位置环内部变量起始通道，占 base ~ base+5，最小为 1
-    uint8_t vofa_vel_pid_base_ch;       // 速度环内部变量起始通道，占 base ~ base+5，最小为 1
-    float tune_base_angle;              // TUNE 阶段正弦参考基准角度 (rad)，延时结束时记录
-    uint8_t tune_base_flag;             // 基准角度已记录标志，0=未记录
+    AxisLiteStage_e stage;                // 控制阶段
+    AxisLiteParams_s params;              // 轴参数
+    ChirpParam_s chirp_params;            // 扫频参数
+    SineParam_s sine_params;              // 正弦参数
+    MultiSineParam_s multi_sine_params;   // 多正弦叠加参数
+    SineSweepParam_s sine_sweep_params;   // 多正弦扫频（逐频点单音）参数
+    FrictionCvParam_s friction_cv_params; // 匀速摩擦辨识参数
+    PIDInstance pos_pid;                  // 位置环 PID（输出 = 速度设定值）
+    PIDInstance vel_pid;                  // 速度环 PID（输出 = 力矩）
+    uint32_t delay_ms;                    // 延时时间 (ms)
+    uint64_t init_time_us;                // 初始化时间戳 (us)
+    uint64_t last_calc_us;                // 上次计算时间戳 (us)，用于自动计算 dt
+    uint8_t init_flag;                    // init_time_us 初始化标志，0=未初始化
+    uint8_t calc_flag;                    // last_calc_us 初始化标志，0=首帧 dt=0
+    uint8_t pid_seeded;                   // PID 微分状态已播种标志，0=首次闭环需播种
+    float dt_max;                         // 单帧 dt 上限 (s)，<=0 不钳位
+    uint8_t vofa_enable;                  // VOFA 输出使能位掩码，见 AxisPidLiteVofa_e
+    uint8_t vofa_base_ch;                 // 基础变量块起始通道，占 base_ch ~ base_ch+11，最小为 1
+    uint8_t vofa_pos_pid_base_ch;         // 位置环内部变量起始通道，占 base ~ base+5
+    uint8_t vofa_vel_pid_base_ch;         // 速度环内部变量起始通道，占 base ~ base+5
+    float tune_base_angle;                // TUNE 阶段正弦参考基准角度 (rad)，延时结束时记录
+    uint8_t tune_base_flag;               // 基准角度已记录标志，0=未记录
+    float friction_cv_dir;                // 匀速辨识当前方向 (+1/-1)，首次进入时置 +1
+    float friction_cv_travel;             // wrap 模式本方向累计行程 (rad)
+    float friction_cv_last_angle;         // 上一拍角度 (rad)，用于展开 wrap 的 ±π 跳变
+    uint8_t friction_cv_flag;             // 匀速辨识状态初始化标志，0=未初始化
 } AxisPidLiteInstance;
 
 /*============================================
@@ -80,20 +86,22 @@ typedef struct
  *============================================*/
 typedef struct
 {
-    AxisLiteStage_e stage;              // 控制阶段
-    uint32_t delay_ms;                  // 延时时间 (ms)
-    uint8_t vofa_enable;                // VOFA 输出使能位掩码，按位或 AxisPidLiteVofa_e
-                                        // 1 = 只输出基础变量块，兼容旧配置
-    uint8_t vofa_base_ch;               // 基础变量块起始通道，占 base_ch ~ base_ch+11，0 按 1 处理
-                                        // 多个轴同时输出时分别设 1、13、25……即可一帧发多轴数据
-    uint8_t vofa_pos_pid_base_ch;       // 位置环内部变量起始通道，占 base ~ base+5，0 按 1 处理
-    uint8_t vofa_vel_pid_base_ch;       // 速度环内部变量起始通道，占 base ~ base+5，0 按 1 处理
-                                        // ⚠ 各通道号全局唯一，不要与基础块/其他轴重叠；
-                                        //   两个 PID 块同时开启时 base 至少相隔 6
-    AxisLiteParams_s params;            // 轴参数
-    SineParam_s sine_params;            // 正弦参数
-    ChirpParam_s chirp_params;          // 扫频参数
-    MultiSineParam_s multi_sine_params; // 多正弦叠加参数
+    AxisLiteStage_e stage;                // 控制阶段
+    uint32_t delay_ms;                    // 延时时间 (ms)
+    uint8_t vofa_enable;                  // VOFA 输出使能位掩码，按位或 AxisPidLiteVofa_e
+                                          // 1 = 只输出基础变量块，兼容旧配置
+    uint8_t vofa_base_ch;                 // 基础变量块起始通道，占 base_ch ~ base_ch+11，0 按 1 处理
+                                          // 多轴同时输出时只开 BASE 块，分别设 1、13（每块占 12 通道）；
+                                          // 再开 PID 块会超过 VOFA_CHANNELS=25，建议一次只调一轴
+    uint8_t vofa_pos_pid_base_ch;         // 位置环内部变量起始通道，占 base ~ base+5，0 按 vofa_base_ch+18
+    uint8_t vofa_vel_pid_base_ch;         // 速度环内部变量起始通道，占 base ~ base+5，0 按 vofa_base_ch+12
+                                          // ⚠ 各通道号全局唯一，不要与基础块/其他轴重叠
+    AxisLiteParams_s params;              // 轴参数
+    SineParam_s sine_params;              // 正弦参数
+    ChirpParam_s chirp_params;            // 扫频参数
+    MultiSineParam_s multi_sine_params;   // 多正弦叠加参数
+    SineSweepParam_s sine_sweep_params;   // 多正弦扫频（逐频点单音）参数
+    FrictionCvParam_s friction_cv_params; // 匀速摩擦辨识参数
 
     // 串级双环 PID 配置（输出限幅/积分限幅/微分滤波/误差归一化等均由 lib_pid 掩码控制）
     PID_Init_Config_s pos_pid; // 位置环：输出为速度设定值 (rad/s)

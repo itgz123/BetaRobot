@@ -29,21 +29,27 @@
  *============================================*/
 typedef struct
 {
-    AxisLiteStage_e stage;              // 控制阶段
-    AxisLiteParams_s params;            // 轴参数
-    ChirpParam_s chirp_params;          // 扫频参数
-    SineParam_s sine_params;            // 正弦参数
-    MultiSineParam_s multi_sine_params; // 多正弦叠加参数
-    MITInstance mit;                    // MIT控制器实例
-    uint32_t delay_ms;                  // 延时时间 (ms)
-    uint64_t init_time_us;              // 初始化时间戳 (us)
-    uint8_t init_flag;                  // init_time_us 初始化标志，0=未初始化
-    uint8_t vofa_enable;                // VOFA 调试输出使能，1=写 12 通道（多轴实例各自配置不同起始通道）
-    uint8_t vofa_base_ch;               // VOFA 起始通道，占用 base_ch ~ base_ch+11，最小为 1
-    float tune_base_angle;              // TUNE 阶段正弦参考基准角度 (rad)，延时结束时记录
-    float error_normalize_range;        // 位置误差归一化范围 (rad)，0=不启用
-    uint8_t error_normalize_enable;     // 归一化使能
-    uint8_t tune_base_flag;             // 基准角度已记录标志，0=未记录
+    AxisLiteStage_e stage;                // 控制阶段
+    AxisLiteParams_s params;              // 轴参数
+    ChirpParam_s chirp_params;            // 扫频参数
+    SineParam_s sine_params;              // 正弦参数
+    MultiSineParam_s multi_sine_params;   // 多正弦叠加参数
+    SineSweepParam_s sine_sweep_params;   // 多正弦扫频（逐频点单音）参数
+    FrictionCvParam_s friction_cv_params; // 匀速摩擦辨识参数
+    MITInstance mit;                      // MIT控制器实例
+    uint32_t delay_ms;                    // 延时时间 (ms)
+    uint64_t init_time_us;                // 初始化时间戳 (us)
+    uint8_t init_flag;                    // init_time_us 初始化标志，0=未初始化
+    uint8_t vofa_enable;                  // VOFA 调试输出使能，1=写 12 通道（多轴实例各自配置不同起始通道）
+    uint8_t vofa_base_ch;                 // VOFA 起始通道，占用 base_ch ~ base_ch+11，最小为 1
+    float tune_base_angle;                // TUNE 阶段正弦参考基准角度 (rad)，延时结束时记录
+    float error_normalize_range;          // 位置误差归一化范围 (rad)，0=不启用
+    uint8_t error_normalize_enable;       // 归一化使能
+    uint8_t tune_base_flag;               // 基准角度已记录标志，0=未记录
+    float friction_cv_dir;                // 匀速辨识当前方向 (+1/-1)，首次进入时置 +1
+    float friction_cv_travel;             // wrap 模式本方向累计行程 (rad)
+    float friction_cv_last_angle;         // 上一拍角度 (rad)，用于展开 wrap 的 ±π 跳变
+    uint8_t friction_cv_flag;             // 匀速辨识状态初始化标志，0=未初始化
 } AxisMitLiteInstance;
 
 /*============================================
@@ -51,15 +57,17 @@ typedef struct
  *============================================*/
 typedef struct
 {
-    AxisLiteStage_e stage;              // 控制阶段
-    uint32_t delay_ms;                  // 延时时间 (ms)
-    uint8_t vofa_enable;                // VOFA 调试输出使能，1=写 12 通道
-    uint8_t vofa_base_ch;               // VOFA 起始通道，占用 base_ch ~ base_ch+11，0 按 1 处理
-                                        // 多个轴同时输出时分别设 1、13、25……即可一帧发多轴数据
-    AxisLiteParams_s params;            // 轴参数
-    SineParam_s sine_params;            // 正弦参数
-    ChirpParam_s chirp_params;          // 扫频参数
-    MultiSineParam_s multi_sine_params; // 多正弦叠加参数
+    AxisLiteStage_e stage;                // 控制阶段
+    uint32_t delay_ms;                    // 延时时间 (ms)
+    uint8_t vofa_enable;                  // VOFA 调试输出使能，1=写 12 通道
+    uint8_t vofa_base_ch;                 // VOFA 起始通道，占用 base_ch ~ base_ch+11，0 按 1 处理
+                                          // 多个轴同时输出时分别设 1、13、25……即可一帧发多轴数据
+    AxisLiteParams_s params;              // 轴参数
+    SineParam_s sine_params;              // 正弦参数
+    ChirpParam_s chirp_params;            // 扫频参数
+    MultiSineParam_s multi_sine_params;   // 多正弦叠加参数
+    SineSweepParam_s sine_sweep_params;   // 多正弦扫频（逐频点单音）参数
+    FrictionCvParam_s friction_cv_params; // 匀速摩擦辨识参数
     // MIT控制器参数
     float kp;                    // 位置增益 (Nm/rad)
     float kd;                    // 速度增益

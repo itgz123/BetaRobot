@@ -10,7 +10,7 @@
  *       6 对类型封装两个都包含（`#include "lib_chassis.h"` + `#include "lib_chassis_def.h"`），
  *       app 只包含某型封装的 .h 即拿到全部。
  *
- * @note 坐标系（全项目统一）：x+ 向前, y+ 向左, w+ 逆时针（俯视）。
+ * @note 坐标系（全项目统一）：x+ 向前, y+ 向左, z+ 向上, w+ 绕 z 逆时针（俯视）。
  */
 
 #ifndef __LIB_CHASSIS_DEF_H

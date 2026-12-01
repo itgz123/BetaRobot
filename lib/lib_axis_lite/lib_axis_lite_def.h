@@ -35,12 +35,17 @@ typedef struct
  *============================================*/
 typedef enum : uint8_t
 {
-    AXIS_LITE_STAGE_FIXED_TORQUE = 0, // step1: 给定重力矩（计算重力矩，确定控制和反馈方向）
-    AXIS_LITE_STAGE_IDENTIFY,         // step2: 给定重力矩+变频正弦力矩（频域法辨识惯量、双向摩擦）
-    AXIS_LITE_STAGE_IDENTIFY_OLS,     // step3: 给定重力矩+多正弦力矩（时域正交可分离最小二乘法辨识惯量、双向摩擦）
-    // step4的闭环设定值给正弦加速度和微分速度和位置；step5的闭环设定值给实际设定值。
-    AXIS_LITE_STAGE_TUNE,   // step4: 给定重力矩+惯量力矩+摩擦力矩+闭环力矩（调闭环参数）
-    AXIS_LITE_STAGE_NORMAL, // step5: 给定重力矩+惯量力矩+摩擦力矩+闭环力矩（正常控制）
+    AXIS_LITE_STAGE_FIXED_TORQUE = 0,     // step1: 给定重力矩（计算重力矩，确定控制和反馈方向）
+    AXIS_LITE_STAGE_IDENTIFY,             // step2: 给定重力矩+变频正弦力矩（频域法辨识惯量、双向摩擦）
+    AXIS_LITE_STAGE_IDENTIFY_OLS,         // step3: 给定重力矩+多正弦力矩（时域正交可分离最小二乘法辨识惯量、双向摩擦）
+    AXIS_LITE_STAGE_IDENTIFY_SINE_SWEEP,  // step4: 给定重力矩+多正弦扫频（同一时间只有一个正弦，
+                                          //        如 5s@1Hz → 等待 1s → 5s@2Hz……逐频点激励，
+                                          //        与 IDENTIFY_OLS 的同时多频不同，便于逐频点看稳态/频响）
+    AXIS_LITE_STAGE_IDENTIFY_FRICTION_CV, // step5: 给定重力矩+恒速闭环（匀速辨识摩擦，取稳态段拟合库仑+粘性摩擦；
+                                          //        限位模式在上下限之间往返扫，wrap 模式正向扫多圈再反向扫多圈）
+    // step6的闭环设定值给正弦加速度和微分速度和位置；step7的闭环设定值给实际设定值。
+    AXIS_LITE_STAGE_TUNE,   // step6: 给定重力矩+惯量力矩+摩擦力矩+闭环力矩（调闭环参数）
+    AXIS_LITE_STAGE_NORMAL, // step7: 给定重力矩+惯量力矩+摩擦力矩+闭环力矩（正常控制）
 } AxisLiteStage_e;
 
 /*============================================
@@ -48,13 +53,14 @@ typedef enum : uint8_t
  *============================================*/
 typedef struct
 {
-    float gear_ratio;           // 减速比 (电机转速 / 输出转速)
-    float gravity;              // 重力矩 (Nm)
-    float inertia;              // 转动惯量 (kg·m²)
-    float friction_coulomb_pos; // 正向库仑摩擦 (Nm)
-    float friction_coulomb_neg; // 负向库仑摩擦 (Nm)
-    float friction_viscous_pos; // 正向粘性摩擦系数 (Nm·s/rad)
-    float friction_viscous_neg; // 负向粘性摩擦系数 (Nm·s/rad)
+    float gear_ratio;              // 减速比 (电机转速 / 输出转速)
+    float gravity;                 // 重力矩 (Nm)
+    float inertia;                 // 转动惯量 (kg·m²)
+    float friction_coulomb_pos;    // 正向库仑摩擦 (Nm)
+    float friction_coulomb_neg;    // 负向库仑摩擦 (Nm)
+    float friction_viscous_pos;    // 正向粘性摩擦系数 (Nm·s/rad)
+    float friction_viscous_neg;    // 负向粘性摩擦系数 (Nm·s/rad)
+    float friction_speed_deadband; // 摩擦前馈速度死区 (rad/s)：|speed| 小于该值时平滑衰减到 0，0=禁用
     // 调试参数
     float gravity_ff;  // 重力前馈
     float inertia_ff;  // 惯量前馈
@@ -99,6 +105,49 @@ typedef struct
     float duration;    // 正交周期 (s)，频率为 i / duration (i=1..num_freqs)
     uint8_t num_freqs; // 正弦波数量
 } MultiSineParam_s;
+
+/*============================================
+ *              多正弦扫频参数结构体
+ *
+ * 用于 AXIS_LITE_STAGE_IDENTIFY_SINE_SWEEP：逐频点单音激励，
+ * **同一时间只有一个正弦**（与 MultiSineParam_s 的同时多频叠加不同），
+ * 便于逐频点观察稳态响应、逐点计算频响。
+ *
+ * 时序：第 i 个频点先输出 duration 秒正弦（初相 0，频率 f_i），
+ *       再等待 interval 秒让系统稳定，然后切到下一频点；一轮结束后循环。
+ *       f_i = start_freq + i * freq_step (i = 0 .. num_freqs-1)
+ * 例如 start_freq=1, freq_step=1, num_freqs=3, duration=5, interval=1：
+ *       5s@1Hz → 等 1s → 5s@2Hz → 等 1s → 5s@3Hz → 循环。
+ *============================================*/
+typedef struct
+{
+    float start_freq;  // 起始频率 (Hz)
+    float freq_step;   // 频率步进 (Hz)
+    float amplitude;   // 力矩振幅 (Nm)，各频点等幅
+    float duration;    // 每个频点的正弦时长 (s)
+    float interval;    // 频点间等待时间 (s)，用于观察稳态/衰减
+    uint8_t num_freqs; // 频点数量
+} SineSweepParam_s;
+
+/*============================================
+ *              匀速摩擦辨识参数结构体
+ *
+ * 用于 AXIS_LITE_STAGE_IDENTIFY_FRICTION_CV：速度环跟踪 ±speed，
+ * 稳态段（加速度≈0）的力矩减去重力后即为摩擦，用于拟合库仑+粘性摩擦。
+ * - 限位模式 (wrap_mode=0)：在下限 limit_min 与上限 limit_max 之间往返，
+ *   到达换向阈值后反向；阈值应留好速度环的减速余量（略小于机械限位）。
+ * - wrap 模式 (wrap_mode=1)：正向连续转 turns 圈后反向，再反向连续转 turns 圈，
+ *   循环往复；适用于可多圈旋转的关节。
+ * 到达换向点后立即反向，速度环会经历一次暂态，辨识时只取稳态段。
+ *============================================*/
+typedef struct
+{
+    float speed;       // 匀速幅值 (rad/s，输出侧)，取正，方向由状态机决定
+    float limit_min;   // 限位模式：反向（负向）换向阈值 (rad，输出侧)
+    float limit_max;   // 限位模式：正向换向阈值 (rad，输出侧)
+    float turns;       // wrap 模式：单方向圈数，<=0 时不换向
+    uint8_t wrap_mode; // 0=限位模式，1=wrap 模式
+} FrictionCvParam_s;
 
 /*============================================
  *              外部设定值结构体

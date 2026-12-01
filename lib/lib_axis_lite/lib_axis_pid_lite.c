@@ -16,6 +16,16 @@
 #include <string.h>
 #include <math.h>
 
+/**
+ * @brief 把 PID 调试块的起始通道收敛到 uint8_t 可安全加 5 的范围
+ * @param ch 期望起始通道
+ * @return 收敛后的起始通道
+ */
+static inline uint8_t ClampVofaPidBase(uint16_t ch)
+{
+    return (ch > (uint16_t)(UINT8_MAX - 5u)) ? (uint8_t)(UINT8_MAX - 5u) : (uint8_t)ch;
+}
+
 int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_s *cfg)
 {
     if (inst == NULL || cfg == NULL)
@@ -31,22 +41,19 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
     /* 起始通道 0 按 1 处理（CH0 是 DWT 时间戳，不能被数据覆盖）。
      * 基础块上限收敛到 244（base+11）、两个 PID 块收敛到 250（base+5），
      * 保证 uint8_t 通道号相加不溢出。
+     * 两个 PID 块未显式指定起始通道时，默认紧接在基础块之后：
+     *   速度环 = base+12（占 6 通道）、位置环 = base+18（占 6 通道），
+     *   避免两者都落到默认 CH1、和基础块互相覆盖。
      * 超出 VOFA_CHANNELS 的部分由 VofaSetChannel 自动丢弃，不会越界写缓冲。 */
     inst->vofa_base_ch = (cfg->vofa_base_ch == 0) ? 1 : cfg->vofa_base_ch;
     if (inst->vofa_base_ch > (uint8_t)(UINT8_MAX - 11))
     {
         inst->vofa_base_ch = (uint8_t)(UINT8_MAX - 11);
     }
-    inst->vofa_pos_pid_base_ch = (cfg->vofa_pos_pid_base_ch == 0) ? 1 : cfg->vofa_pos_pid_base_ch;
-    if (inst->vofa_pos_pid_base_ch > (uint8_t)(UINT8_MAX - 5))
-    {
-        inst->vofa_pos_pid_base_ch = (uint8_t)(UINT8_MAX - 5);
-    }
-    inst->vofa_vel_pid_base_ch = (cfg->vofa_vel_pid_base_ch == 0) ? 1 : cfg->vofa_vel_pid_base_ch;
-    if (inst->vofa_vel_pid_base_ch > (uint8_t)(UINT8_MAX - 5))
-    {
-        inst->vofa_vel_pid_base_ch = (uint8_t)(UINT8_MAX - 5);
-    }
+    inst->vofa_vel_pid_base_ch =
+        (cfg->vofa_vel_pid_base_ch == 0) ? ClampVofaPidBase((uint16_t)inst->vofa_base_ch + 12u) : ClampVofaPidBase((uint16_t)cfg->vofa_vel_pid_base_ch);
+    inst->vofa_pos_pid_base_ch =
+        (cfg->vofa_pos_pid_base_ch == 0) ? ClampVofaPidBase((uint16_t)inst->vofa_base_ch + 18u) : ClampVofaPidBase((uint16_t)cfg->vofa_pos_pid_base_ch);
     inst->params = cfg->params;
 
     // 初始化扫频参数
@@ -57,6 +64,12 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
 
     // 初始化多正弦叠加参数
     inst->multi_sine_params = cfg->multi_sine_params;
+
+    // 初始化多正弦扫频（逐频点单音）参数
+    inst->sine_sweep_params = cfg->sine_sweep_params;
+
+    // 初始化匀速摩擦辨识参数
+    inst->friction_cv_params = cfg->friction_cv_params;
 
     // 初始化TUNE基准（延时结束后按当前位置记录）
     inst->tune_base_angle = 0.0f;
@@ -125,23 +138,40 @@ static inline float SafeGetRef(const float *ptr, float default_val)
 
 /**
  * @brief 计算惯量前馈和摩擦前馈，累加到总前馈
- * @note 与 lib_axis_mit_lite 的前馈完全一致
+ * @param ref_acc 参考加速度 (rad/s²)，惯量前馈用
+ * @param ff_speed 摩擦前馈用的速度 (rad/s)，调用方传**参考速度**：
+ *        用实际速度时，静止/过零处速度噪声会让 Coulomb 项在 ±Tc 之间跳变，
+ *        相当于负阻尼，容易激起 5~20 Hz 极限环（见记 2026-11-23 qqq.csv）。
+ * @note 与 lib_axis_mit_lite 的前馈一致
  */
-static inline void CalcFeedforward(AxisPidLiteInstance *inst, float ref_acc, float speed)
+static inline void CalcFeedforward(AxisPidLiteInstance *inst, float ref_acc, float ff_speed)
 {
     inst->params.inertia_ff = inst->params.inertia * ref_acc;
-    if (speed > 0.0f)
+
+    float friction = 0.0f;
+    if (ff_speed > 0.0f)
     {
-        inst->params.friction_ff = inst->params.friction_viscous_pos * speed + inst->params.friction_coulomb_pos;
+        friction = inst->params.friction_viscous_pos * ff_speed + inst->params.friction_coulomb_pos;
     }
-    else if (speed < 0.0f)
+    else if (ff_speed < 0.0f)
     {
-        inst->params.friction_ff = inst->params.friction_viscous_neg * speed - inst->params.friction_coulomb_neg;
+        friction = inst->params.friction_viscous_neg * ff_speed - inst->params.friction_coulomb_neg;
     }
-    else
+
+    /* 零速附近的 Coulomb 项会在速度符号抖动时来回跳变，形成 ±Tc 的力矩方波；
+     * 速度反馈有噪声/基座振动时这等于负阻尼，会激起极限环（2026-11-23 qqq.csv：
+     * 静止时 5~20 Hz 抖动、摩擦前馈与 yaw_rate 同相）。死区内线性衰减到 0。 */
+    float deadband = inst->params.friction_speed_deadband;
+    if (deadband > 0.0f)
     {
-        inst->params.friction_ff = 0.0f;
+        float abs_speed = Lib_Math_Fabs(ff_speed);
+        if (abs_speed < deadband)
+        {
+            friction *= abs_speed / deadband;
+        }
     }
+
+    inst->params.friction_ff = friction;
     inst->params.total_ff = inst->params.gravity_ff + inst->params.inertia_ff + inst->params.friction_ff;
     if (!isfinite(inst->params.total_ff))
     {
@@ -177,6 +207,133 @@ static inline float GenerateMultiSineTorque(const MultiSineParam_s *params, floa
     float sum = Lib_Math_Sin(N * half) * Lib_Math_Sin((N + 1.0f) * half) / sin_half;
 
     return params->amplitude * sum;
+}
+
+/**
+ * @brief 生成多正弦扫频力矩设定值（逐频点单音，同一时间只有一个正弦）
+ * @param params 扫频参数结构体指针
+ * @param t 当前时间 (s)
+ * @return 叠加力矩 (Nm)
+ * @note 第 i 个频点：0~duration 秒输出 amplitude·sin(2π·f_i·t_local)（初相 0），
+ *       之后 duration~duration+interval 秒输出 0（等待），再切到下一频点；
+ *       一轮结束后从第一频点循环。
+ */
+static inline float GenerateSineSweepTorque(const SineSweepParam_s *params, float t)
+{
+    // 保护：无频点或单频时长非正时无法定义时序，直接返回 0
+    if (params->num_freqs == 0 || params->duration <= 0.0f || !isfinite(t))
+    {
+        return 0.0f;
+    }
+
+    float interval = (params->interval > 0.0f) ? params->interval : 0.0f;
+    float slot = params->duration + interval; // 单个频点占用时长 (s)
+    float cycle = slot * (float)params->num_freqs;
+    if (cycle <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    float t_cycle = fmodf(t, cycle);
+    if (t_cycle < 0.0f)
+    {
+        t_cycle += cycle;
+    }
+
+    uint8_t idx = (uint8_t)(t_cycle / slot);
+    if (idx >= params->num_freqs) // 浮点舍入兜底
+    {
+        idx = (uint8_t)(params->num_freqs - 1u);
+    }
+
+    float t_local = t_cycle - (float)idx * slot; // 本频点内部时间 (s)
+    if (t_local >= params->duration)
+    {
+        return 0.0f; // 频点间等待段：不输出正弦
+    }
+
+    float freq = params->start_freq + (float)idx * params->freq_step; // Hz
+    if (freq <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    return params->amplitude * Lib_Math_Sin(M_2PI * freq * t_local);
+}
+
+/**
+ * @brief 计算匀速摩擦辨识的速度设定值（状态机：换向 + wrap 行程累计）
+ * @param inst 实例指针
+ * @param angle 反馈位置 (rad，输出侧)
+ * @return 速度设定值 (rad/s)，方向为 ±1 乘 speed
+ * @note 限位模式按绝对角度阈值换向；wrap 模式按本方向累计行程换向。
+ *       反馈位置若为 ±π 环绕值，相邻两拍差超过 π 时自动展开，避免误判行程。
+ */
+static inline float CalcFrictionCvVelocity(AxisPidLiteInstance *inst, float angle)
+{
+    const FrictionCvParam_s *params = &inst->friction_cv_params;
+
+    if (!inst->friction_cv_flag)
+    {
+        inst->friction_cv_dir = 1.0f; // 首次进入：先正向
+        inst->friction_cv_travel = 0.0f;
+        inst->friction_cv_last_angle = angle;
+        inst->friction_cv_flag = 1;
+    }
+
+    // 相邻两拍的角度差；处理 wrap 轴在 ±π 处的跳变
+    float d_angle = angle - inst->friction_cv_last_angle;
+    if (d_angle > M_PI)
+    {
+        d_angle -= M_2PI;
+    }
+    else if (d_angle < -M_PI)
+    {
+        d_angle += M_2PI;
+    }
+    inst->friction_cv_last_angle = angle;
+
+    float speed = params->speed;
+    if (speed <= 0.0f)
+    {
+        return 0.0f;
+    }
+
+    if (params->wrap_mode)
+    {
+        float leg_travel = params->turns * M_2PI; // 单方向目标行程 (rad)
+        if (leg_travel > 0.0f)
+        {
+            inst->friction_cv_travel += d_angle;
+            if (inst->friction_cv_dir > 0.0f && inst->friction_cv_travel >= leg_travel)
+            {
+                inst->friction_cv_dir = -1.0f;
+                inst->friction_cv_travel = 0.0f;
+            }
+            else if (inst->friction_cv_dir < 0.0f && inst->friction_cv_travel <= -leg_travel)
+            {
+                inst->friction_cv_dir = 1.0f;
+                inst->friction_cv_travel = 0.0f;
+            }
+        }
+    }
+    else
+    {
+        // 限位模式：只有上下限有效（min < max）时才换向
+        if (params->limit_min < params->limit_max)
+        {
+            if (inst->friction_cv_dir > 0.0f && angle >= params->limit_max)
+            {
+                inst->friction_cv_dir = -1.0f;
+            }
+            else if (inst->friction_cv_dir < 0.0f && angle <= params->limit_min)
+            {
+                inst->friction_cv_dir = 1.0f;
+            }
+        }
+    }
+
+    return inst->friction_cv_dir * speed;
 }
 
 /**
@@ -347,6 +504,43 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         break;
     }
 
+    case AXIS_LITE_STAGE_IDENTIFY_SINE_SWEEP: {
+        float t = CalcTimeSinceDelay(inst, now_us); // s
+
+        // 逐频点单音扫频：同一时间只有一个正弦，频点间等待段输出 0
+        float sweep = GenerateSineSweepTorque(&inst->sine_sweep_params, t);
+
+        inst->params.friction_ff = sweep;
+        inst->params.total_ff = inst->params.gravity_ff + sweep;
+        output = inst->params.total_ff;
+        break;
+    }
+
+    case AXIS_LITE_STAGE_IDENTIFY_FRICTION_CV: {
+        uint8_t first_entry = (uint8_t)(inst->friction_cv_flag == 0);
+
+        // 速度闭环：只跟踪恒速设定，位置环不参与
+        ref_vel = CalcFrictionCvVelocity(inst, angle); // rad/s
+        ref_pos = angle;                               // 位置设定跟随反馈，避免位置环介入
+        ref_acc = 0.0f;
+
+        // 首次进入：按当前速度播种速度环微分状态，避免 D 项起跳
+        if (first_entry)
+        {
+            SeedPid(&inst->vel_pid, ref_vel, speed);
+        }
+
+        // 前馈只有重力（摩擦/惯量尚未辨识，不参与前馈）
+        output = LibPIDCalculate(&inst->vel_pid, ref_vel, speed, inst->params.total_ff, dt);
+        if (!isfinite(output))
+        {
+            LibPIDReset(&inst->vel_pid);
+            inst->pid_seeded = 0;
+            output = inst->params.gravity_ff;
+        }
+        break;
+    }
+
     case AXIS_LITE_STAGE_TUNE: {
         float t = CalcTimeSinceDelay(inst, now_us); // s
 
@@ -366,7 +560,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         ref_vel = A * w * Lib_Math_Cos(w * t);      // rad/s
         ref_acc = -A * w * w * Lib_Math_Sin(w * t); // rad/s²
 
-        CalcFeedforward(inst, ref_acc, speed);
+        CalcFeedforward(inst, ref_acc, ref_vel);
 
         output = CalcCascadePid(inst, angle, speed, ref_pos, ref_vel, dt);
         if (!isfinite(output))
@@ -384,7 +578,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         ref_vel = SafeGetRef(&ref->speed, 0.0f);        // rad/s
         ref_acc = SafeGetRef(&ref->acceleration, 0.0f); // rad/s²
 
-        CalcFeedforward(inst, ref_acc, speed);
+        CalcFeedforward(inst, ref_acc, ref_vel);
 
         output = CalcCascadePid(inst, angle, speed, ref_pos, ref_vel, dt);
         if (!isfinite(output))
