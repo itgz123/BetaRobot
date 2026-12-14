@@ -5,11 +5,12 @@
 陀螺/加速度、温度、本帧生效零偏写进 VOFA 通道并自己发帧，VOFA+ 存成 CSV 就是
 本脚本的输入。
 
-固件里用 app_parameter.h 的 `GIMBAL_IMU_VOFA_ENABLE = 1`：由 ESKF 自己发
-CH1~CH19（app 本身不再发 VOFA）。CSV 必须是这个标定布局；旧固件/其它发送者
-的通道号可能对不上，脚本会因布局自检拒绝。
+固件里 app 的控制 VOFA 常发（CH1~CH25），ESKF 的标定块由 `APP_IMU_VOFA_ENABLE`
+控制写到 `APP_IMU_VOFA_BASE_CH` 开始的位置（默认 base=26：CH26~CH44）。
+app 只需要把 `APP_IMU_VOFA_ENABLE` 置 1。脚本默认按 base=26 解析；
+旧的 25 通道标定数据用 `--base 1`。
 
-通道约定（ESKF 模块的 VOFA 布局，沿用旧 LKF 的通道号）：
+以下 CH 都是 ESKF 块内偏移；CSV 绝对通道 = base + 偏移 - 1：
     CH1-3  euler roll/pitch/yaw (rad)      CH11   yaw_rate (rad/s)
     CH4-6  gyro x/y/z (rad/s)  ← 已修正     CH12   温度 (℃)，未采到为 nan
     CH7-9  acc x/y/z (m/s²)    ← 已修正     CH13-15 本帧生效零偏 (rad/s)
@@ -49,6 +50,7 @@ CH = {
     "quat": (16, 19),
 }
 MIN_COLS = 16  # 到 CH15 才有"生效零偏"列，残差法需要它
+BASE_CH = 26  # ESKF 块 CH1 对应的 CSV 通道号；新底盘帧 26，旧 25 通道数据 1
 FREQ_NOMINAL = 500.0  # 云台任务 2ms
 OUTLIER_SIGMA = 5.0  # 静止段筛选：|x - 中位| > 5σ_MAD 的点剔除（防手碰/台面被撞）
 
@@ -83,11 +85,15 @@ def load(path):
 
 
 def pick(d, name):
-    """按通道约定取列，返回 (N, k) 数组；通道不存在返回 None"""
+    """按 ESKF 块内偏移取列，返回 (N, k) 数组；通道不存在返回 None"""
+    base = BASE_CH
     ch = CH[name]
     if isinstance(ch, int):
-        return d[:, ch] if d.shape[1] > ch else None
+        idx = base - 1 + ch
+        return d[:, idx] if d.shape[1] > idx else None
     lo, hi = ch
+    lo = base - 1 + lo
+    hi = base - 1 + hi
     if d.shape[1] <= hi:
         return None
     return d[:, lo:hi + 1]
@@ -243,8 +249,11 @@ def main():
     ap.add_argument("--no-tempco", action="store_true", help="不拟合温度系数（只更新参考温度下的零偏）")
     ap.add_argument("--no-allan", action="store_true", help="跳过 Allan/噪声分析")
     ap.add_argument("--bin", type=float, default=10.0, help="分段均值表的档宽 (s)，默认 10")
+    ap.add_argument("--base", type=int, default=26, help="ESKF 块 CH1 对应的 CSV 通道号；新底盘帧 26，旧 25 通道数据 1")
     a = ap.parse_args()
 
+    global BASE_CH
+    BASE_CH = a.base
     d, dropped_rows = load(a.csv)
     n, ncol = d.shape
     t = d[:, 0] * 1e-6
@@ -256,9 +265,9 @@ def main():
     tp = pick(d, "temp")
     quat = pick(d, "quat")
     yaw_rate_col = pick(d, "yaw_rate")
-    dtm = d[:, 10] if ncol > 10 else None
+    dtm = d[:, BASE_CH + 9] if ncol > BASE_CH + 9 else None
     if gy is None or ac is None:
-        sys.exit("CSV 通道不足：至少需要 CH1-9（euler/gyro/acc），确认 vofa_enable 已打开")
+        sys.exit("CSV 通道不足：至少需要 ESKF 块 base+0..8（euler/gyro/acc），确认 APP_IMU_VOFA_ENABLE=1 且 base 正确")
 
     src_probs = source_problems(quat, dtm)
     if src_probs:
@@ -266,8 +275,8 @@ def main():
         print("\n⚠ 这不是 IMU 模块的 VOFA 标定布局 —— 拒绝分析：")
         for x in src_probs:
             print(f"   - {x}")
-        print("   请把 app_parameter.h 的 GIMBAL_IMU_VOFA_ENABLE 置 1 后重录；"
-              "此时由 ESKF 自己发 CH1~CH19。")
+        print("   请把 APP_IMU_VOFA_ENABLE 置 1 后重录（app 控制帧常发，base 默认 26）；"
+              "ESKF 标定块会写在同一帧里。")
         sys.exit(2)
 
     print(f"文件: {a.csv}")
@@ -280,10 +289,10 @@ def main():
     print(f"时间戳 dt: 中位 {np.median(dt_us):.0f}us ({1e6 / np.median(dt_us):.1f}Hz)  "
           f"范围 {dt_us.min():.0f}~{dt_us.max():.0f}us  倒走/重复 {bad} 点"
           + ("  ⚠ 有丢帧或 DMA 挤掉，尽量用后面的判据确认数据可用" if bad else ""))
-    if ncol > 10:
-        # CH10 = 模块按陀螺时间戳差分算的 dt：0 表示这一帧没有新样本（不积分的帧）
-        dtm = d[:, 10]
-        print(f"模块 dt(CH10): 中位 {np.median(dtm):.3f}ms  范围 {dtm.min():.3f}~{dtm.max():.3f}ms  "
+    if ncol > BASE_CH + 9:
+        # 块内 CH10 = 模块按陀螺时间戳差分算的 dt：0 表示这一帧没有新样本（不积分的帧）
+        dtm = d[:, BASE_CH + 9]
+        print(f"模块 dt(块内 CH10): 中位 {np.median(dtm):.3f}ms  范围 {dtm.min():.3f}~{dtm.max():.3f}ms  "
               f"0 值帧 {int(np.sum(dtm == 0))}（{100 * np.sum(dtm == 0) / n:.1f}%，正常）")
 
     # ---- 全段分段均值：先看有没有热漂/平台在动，再决定要不要 --skip/--tail ----
@@ -445,10 +454,9 @@ def main():
         print("\n⚠ 通道布局自检没通过 —— 拒绝输出标定值（粘进去就是错的）：")
         for x in probs:
             print(f"   - {x}")
-        print("   本脚本按 drvlib_bmi088_kalman_eskf.h 的 CH1~CH19 标定 VOFA 通道表解析；"
+        print("   本脚本按 drvlib_bmi088_kalman_eskf.h 的 ESKF 块 CH1~CH19 解析；"
               "旧固件/其它发送者的日志不能用于标定。\n"
-              "   请把 app_parameter.h 的 GIMBAL_IMU_VOFA_ENABLE 置 1 后重录，"
-              "此时由 ESKF 自己发 CH1~CH19。")
+              "   请把 APP_IMU_VOFA_ENABLE 置 1 后重录（app 控制帧常发；base 默认 26）。")
         sys.exit(2)
 
     # ---- 噪声/Allan：回答"该录多久" ----
@@ -461,20 +469,20 @@ def main():
 
     # ---- 输出 C 代码 ----
     temp_note = (f"{np.nanmean(tp[sl]):.1f}℃" if temp_ok else "温度 N/A")
-    print("\n── 粘到 app_gimbal.c 的标定结构体 ──")
+    print("\n── 粘到 robot_def.h 的 CHASSIS_IMU_GYRO_BIAS_* ──")
     print(f"// 数据: {a.csv}，{t[i0]:.0f}~{t[i1 - 1]:.0f}s（{sec:.0f}s 静止），{temp_note}"
           "（换 IMU/拆装/改安装方式必须重标重烧）")
     print(f"// 温漂: {'已拟合 bias_tempco' if want_tempco else '未拟合（tempco=0）'}")
-    print("\n/* ESKF: 填 app_gimbal.c 的 s_bmi088_calib_eskf */")
-    print("static const LibImuCalib_s s_bmi088_calib_eskf = {")
-    print("    .gyro = {")
-    print(f"        .bias = {{{bias_ref[0]:.6f}f, {bias_ref[1]:.6f}f, {bias_ref[2]:.6f}f}},")
-    print(f"        .bias_tempco = {{{tempco[0]:.6e}f, {tempco[1]:.6e}f, {tempco[2]:.6e}f}},")
-    print("        // .scale = {...}, .misalign = {...},")
-    print("    },")
-    print(f"    .temp_ref = {T_ref:.2f}f,")
-    print("    // .acc = { .bias = {...}, .bias_tempco = {...}, .scale = {...}, .misalign = {...} },")
-    print("};")
+    print("\n// 底盘：app_chassis.c 的 s_bmi088_calib_eskf 用下面三个宏作为 .gyro.bias")
+    print(f"#define CHASSIS_IMU_GYRO_BIAS_X ({bias_ref[0]:+.6f}f)")
+    print(f"#define CHASSIS_IMU_GYRO_BIAS_Y ({bias_ref[1]:+.6f}f)")
+    print(f"#define CHASSIS_IMU_GYRO_BIAS_Z ({bias_ref[2]:+.6f}f)")
+    if want_tempco:
+        print("\n// 本次拟合了温漂，再把 app_chassis.c 的 s_bmi088_calib_eskf 改成：")
+        print(f"//   .gyro.bias_tempco = {{{tempco[0]:+.6e}f, {tempco[1]:+.6e}f, {tempco[2]:+.6e}f}};")
+        print(f"//   .temp_ref = {T_ref:.2f}f;")
+    else:
+        print("\n// tempco=0：app_chassis.c 的 .bias_tempco 保持 0，.temp_ref 可保持 25.0f")
 
     # ---- 可选：输出消掉残差的 csv，方便在 VOFA 里再确认一遍 ----
     if a.csv_resid:
@@ -485,8 +493,8 @@ def main():
         else:
             new_bias = np.tile(bias_ref, (n, 1))
         old_bias = bias_col if bias_col is not None else np.zeros((n, 3))
-        out[:, 4:7] = gy - (new_bias - old_bias)
-        out[:, 13:16] = new_bias
+        out[:, BASE_CH - 1 + 4:BASE_CH - 1 + 7] = gy - (new_bias - old_bias)
+        out[:, BASE_CH - 1 + 13:BASE_CH - 1 + 16] = new_bias
         np.savetxt(a.csv_resid, out, delimiter=",", header=",".join(f"I{i}" for i in range(ncol)),
                    comments="", fmt="%.6f")
         print(f"\n已写出残差修正后的数据: {a.csv_resid}（CH4-6 变成 ~0，可直接丢进 VOFA 看图）")

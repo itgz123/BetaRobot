@@ -220,7 +220,7 @@ static void KalmanInject(void *ctx, const float *delta)
 
 /*============================ VOFA 调试输出 ============================*/
 
-/* 通道表见 drvlib_bmi088_kalman_eskf.h（沿用旧 LKF 的通道号，标定脚本不用改） */
+/* 通道表见 header：base+0..18 只写通道，不调用 VofaSend（app 统一发帧） */
 static void KalmanVofaOutput(const BMI088KalmanEskfInstance *inst)
 {
     if (inst == NULL || inst->vofa_enable == 0u)
@@ -228,29 +228,29 @@ static void KalmanVofaOutput(const BMI088KalmanEskfInstance *inst)
         return;
     }
 
+    const uint8_t b = inst->vofa_base_ch;
     const BMI088KalmanEskf_Data_t *d = &inst->data;
-    VofaSetChannel(1u, d->euler.roll); /* 机体系(底盘/基座)姿态（调试） */
-    VofaSetChannel(2u, d->euler.pitch);
-    VofaSetChannel(3u, d->euler.yaw);
-    /* CH4-9 用**传感器系**的已标定量：PC 端标定脚本（bmi088_calib.py）的残差法
+    VofaSetChannel((uint8_t)(b + 0u), d->euler.roll); /* 机体系(底盘/基座)姿态（调试） */
+    VofaSetChannel((uint8_t)(b + 1u), d->euler.pitch);
+    VofaSetChannel((uint8_t)(b + 2u), d->euler.yaw);
+    /* base+3..8 用**传感器系**的已标定量：PC 端标定脚本（bmi088_calib.py）的残差法
      * 要求"零偏与角速度同系"，写成机体系会把零偏写错轴 */
-    VofaSetChannel(4u, d->gyro_sensor[0]);
-    VofaSetChannel(5u, d->gyro_sensor[1]);
-    VofaSetChannel(6u, d->gyro_sensor[2]);
-    VofaSetChannel(7u, d->acc_sensor[0]);
-    VofaSetChannel(8u, d->acc_sensor[1]);
-    VofaSetChannel(9u, d->acc_sensor[2]);
-    VofaSetChannel(10u, d->dt * 1000.0f);
-    VofaSetChannel(11u, d->yaw_rate);
-    VofaSetChannel(12u, d->temperature);
-    VofaSetChannel(13u, d->bias[0]);
-    VofaSetChannel(14u, d->bias[1]);
-    VofaSetChannel(15u, d->bias[2]);
-    VofaSetChannel(16u, d->quat.w);
-    VofaSetChannel(17u, d->quat.x);
-    VofaSetChannel(18u, d->quat.y);
-    VofaSetChannel(19u, d->quat.z);
-    VofaSend();
+    VofaSetChannel((uint8_t)(b + 3u), d->gyro_sensor[0]);
+    VofaSetChannel((uint8_t)(b + 4u), d->gyro_sensor[1]);
+    VofaSetChannel((uint8_t)(b + 5u), d->gyro_sensor[2]);
+    VofaSetChannel((uint8_t)(b + 6u), d->acc_sensor[0]);
+    VofaSetChannel((uint8_t)(b + 7u), d->acc_sensor[1]);
+    VofaSetChannel((uint8_t)(b + 8u), d->acc_sensor[2]);
+    VofaSetChannel((uint8_t)(b + 9u), d->dt * 1000.0f);
+    VofaSetChannel((uint8_t)(b + 10u), d->yaw_rate);
+    VofaSetChannel((uint8_t)(b + 11u), d->temperature);
+    VofaSetChannel((uint8_t)(b + 12u), d->bias[0]);
+    VofaSetChannel((uint8_t)(b + 13u), d->bias[1]);
+    VofaSetChannel((uint8_t)(b + 14u), d->bias[2]);
+    VofaSetChannel((uint8_t)(b + 15u), d->quat.w);
+    VofaSetChannel((uint8_t)(b + 16u), d->quat.x);
+    VofaSetChannel((uint8_t)(b + 17u), d->quat.y);
+    VofaSetChannel((uint8_t)(b + 18u), d->quat.z);
 }
 
 /*============================ 公开接口实现 ============================*/
@@ -293,6 +293,7 @@ int8_t BMI088KalmanEskfConfig(BMI088KalmanEskfInstance *inst, const BMI088Kalman
     inst->p0_bg = (config->p0_bg > 0.0f) ? config->p0_bg : BMI088_KALMAN_ESKF_DEF_P0_BG;
     inst->bias_est_disable = (config->bias_est_disable != 0u) ? 1u : 0u;
     inst->vofa_enable = (config->vofa_enable != 0u) ? 1u : 0u;
+    inst->vofa_base_ch = (config->vofa_base_ch != 0u) ? config->vofa_base_ch : 1u;
 
     /* ---- ESKF：误差态 [δθ, δb_g]，量测 = 归一化重力方向 ---- */
     float P0[(BMI088_KALMAN_ESKF_N) * (BMI088_KALMAN_ESKF_N)] = {0};
@@ -341,8 +342,8 @@ int8_t BMI088KalmanEskfConfig(BMI088KalmanEskfInstance *inst, const BMI088Kalman
     zero.temperature = NAN;
     inst->data = zero;
 
-    BSPLOG(&g_bmi088_kalman_eskf_log, LOG_LEVEL_INFO, "config: q_att=%d r_acc=%d p0_att=%d (x1e-6) bias_est=%u",
-           (int)(inst->q_att * 1e6f), (int)(inst->r_acc * 1e6f), (int)(inst->p0_att * 1e6f), (unsigned)inst->bias_est_disable);
+    BSPLOG(&g_bmi088_kalman_eskf_log, LOG_LEVEL_INFO, "config: q_att=%d r_acc=%d p0_att=%d (x1e-6) bias_est=%u", (int)(inst->q_att * 1e6f),
+           (int)(inst->r_acc * 1e6f), (int)(inst->p0_att * 1e6f), (unsigned)inst->bias_est_disable);
     return 0;
 }
 

@@ -37,28 +37,28 @@
  *    整体是四元数，倒装只是"绕 x 转 180°"，**不存在分支跳变**。
  * 2. 旧 LKF 的 data.yaw_rate 是欧拉角速率 ψ̇；本版给的是**世界系角速度在竖直轴上的分量**
  *    (R·ω)_z。两者在 |φ̇| 不为 0 且存在倾角时差一个 sinθ·φ̇ 项；底盘倾角≈0 时一致。
- *    需要机体系 z 轴角速度请直接用 data.gyro[2]。app 的控制用 Euler ψ̇（CH8），
- *    不是这个 (R·ω)_z（CH24）。
+ *    需要机体系 z 轴角速度请直接用 data.gyro[2]；底盘控制用这个值，不是 data.yaw_rate。
  * 3. 旧 LKF 的 yaw 是"世界系 ψ̇ 积分"，本版 yaw 来自 q 的积分；六轴下二者都不可观测、
  *    只靠零偏准确性，区别只在于本版不会因为倾角分支处理而跳变。
  * 4. 加速度计门限由 lib_imu_preproc 出指标（tilt_meas_ok / r_inflate），不再在
  *    本模块里写死阈值；r_inflate 作用到 ESKF 的 r_acc 上。
  *
  * ═══════════════════ VOFA 调试输出 ═══════════════════
- * vofa_enable = 1 时每次 Update 写通道并自己发帧（沿用旧 LKF 的通道号，
- * lib/lib_imu_preproc/tools/bmi088_calib.py 直接解析）：
- *   CH1-3  : euler roll/pitch/yaw (rad)，**基座系** ← 仅调试用，由 q 转一次
- *   CH4-6  : gyro  (**传感器系** rad/s，已按标定 + 温漂修正) ← 标定脚本要用
- *   CH7-9  : acc   (**传感器系**比力 m/s²，已标定)
- *   CH10   : dt (ms)，0 = 本帧没有新陀螺样本
- *   CH11   : yaw_rate (rad/s) = (R·ω)_z
- *   CH12   : BMI088 温度 (℃)，未采到为 NAN
- *   CH13-15: 本帧生效零偏 (rad/s, **传感器系**) = 标定值 + 温度系数·ΔT
- *   CH16-19: 四元数 w/x/y/z（q: 机体系(基座/底盘系)→世界系）
+ * vofa_enable = 1 时每次 Update 只写通道，**不调用 VofaSend**；app 必须在同一拍
+ * Update 之后调用一次 VofaSend（和 lib_axis_pid_lite 的 vofa_enable 用法一致）。
+ * 通道号 = vofa_base_ch + 偏移，共 19 通道：
+ *   base+0..2  : euler roll/pitch/yaw (rad)，**基座系** ← 仅调试用，由 q 转一次
+ *   base+3..5  : gyro  (**传感器系** rad/s，已按标定 + 温漂修正) ← 标定脚本要用
+ *   base+6..8  : acc   (**传感器系**比力 m/s²，已标定)
+ *   base+9     : dt (ms)，0 = 本帧没有新陀螺样本
+ *   base+10    : yaw_rate (rad/s) = (R·ω)_z
+ *   base+11    : BMI088 温度 (℃)，未采到为 NAN
+ *   base+12..14: 本帧生效零偏 (rad/s, **传感器系**) = 标定值 + 温度系数·ΔT
+ *   base+15..18: 四元数 w/x/y/z（q: 机体系(基座/底盘系)→世界系）
  *
- * ⚠ CH4-9 / CH13-15 保持**传感器系**（与 bmi088_calib.py 的约定一致），因为标定脚本的
- *   "残差法"要求零偏与角速度同系；CH1-3 / CH16-19 是估计器的**基座系**结果。
- *   混用两套系去算零偏会把 y/z 轴的零偏写错（安装矩阵含 z→−z 时尤其明显）。
+ * ⚠ base+3..8 / base+12..14 保持**传感器系**（与 bmi088_calib.py 的约定一致），因为
+ *   标定脚本的"残差法"要求零偏与角速度同系；base+0..2 / base+15..18 是估计器的
+ *   **基座系**结果。混用两套系去算零偏会把 y/z 轴的零偏写错。
  *
  * ═══════════════════ 使用顺序（控制用） ═══════════════════
  * drv 由 app 直接 Register/Config，本模块只读同一个 drv 实例：
@@ -161,8 +161,12 @@ typedef struct
     /* 1 = 冻结零偏残差状态（F 耦合与 P/Q 的 b 块同时置 0，退化为纯姿态滤波） */
     uint8_t bias_est_disable;
 
-    /* 1 = 每帧写 VOFA 通道并自己发帧（通道表见头注释） */
+    /* 1 = 每帧把标定数据写到 VOFA 通道（**不自己发帧**，app 在同一拍调用 VofaSend）；
+     * 通道号从 vofa_base_ch 开始，占 19 通道。用法同 lib_axis_pid_lite 的 vofa_enable。 */
     uint8_t vofa_enable;
+
+    /* VOFA 块起始通道；0 按 1 处理。base+18 不能超过 VOFA_CHANNELS。 */
+    uint8_t vofa_base_ch;
 } BMI088KalmanEskf_Config_s;
 
 /*============================ 输出 ============================*/
@@ -185,10 +189,10 @@ typedef struct
     float bias[LIB_IMU_AXIS_NUM]; /* 本帧生效零偏 (rad/s, 传感器系) = 标定 + 温漂 */
     float bg[LIB_IMU_AXIS_NUM];   /* ESKF 估出的零偏残差 (rad/s) */
 
-    float yaw_rate;    /* 世界系角速度在竖直轴上的分量 (R·ω)_z (rad/s) */
-    float dt;          /* 本帧积分的步长 (s)：0 = 无新陀螺样本 */
-    float temperature; /* 原始温度 (℃)，不可用为 NAN */
-    float r_inflate;   /* 本帧建议的量测方差放大倍数（预处理③） */
+    float yaw_rate;       /* 世界系角速度在竖直轴上的分量 (R·ω)_z (rad/s) */
+    float dt;             /* 本帧积分的步长 (s)：0 = 无新陀螺样本 */
+    float temperature;    /* 原始温度 (℃)，不可用为 NAN */
+    float r_inflate;      /* 本帧建议的量测方差放大倍数（预处理③） */
     uint8_t tilt_meas_ok; /* 1 = 本帧 acc 可当重力参考（含 |acc|-g 与 |ω| 两道门限） */
 
     uint64_t time_stamp_g; /* 本帧陀螺时间戳 (us)，0 = 尚无数据 */
@@ -205,8 +209,8 @@ typedef struct
  */
 typedef struct BMI088KalmanEskfInstance
 {
-    BMI088Instance *imu;  /* drv_bmi088 实例 */
-    EskfInstance *eskf;   /* lib_eskf 实例（δθ+δb_g / 归一化方向量测） */
+    BMI088Instance *imu; /* drv_bmi088 实例 */
+    EskfInstance *eskf;  /* lib_eskf 实例（δθ+δb_g / 归一化方向量测） */
 
     LibImuPreproc_Instance_s pre; /* ① 标定 ② 安装/杆臂 ③ 质量指标 */
 
@@ -218,6 +222,7 @@ typedef struct BMI088KalmanEskfInstance
     float p0_bg;
     uint8_t bias_est_disable;
     uint8_t vofa_enable;
+    uint8_t vofa_base_ch;
 
     /* 名义状态（ESKF 的 ctx） */
     quaternion_t quat; /* 机体系→世界系 */
@@ -244,8 +249,8 @@ typedef struct BMI088KalmanEskfInstance
  * @param name 实例名
  * @note ESKF 预留 6 误差态 / 3 量测 / 0 控制输入，静态 RAM ≈ 1.3 KB
  */
-#define BMI088_KALMAN_ESKF_INSTANCE_DEF(name)                                                                                                             \
-    ESKF_INSTANCE_DEF(name##_eskf, BMI088_KALMAN_ESKF_N, BMI088_KALMAN_ESKF_M, 0);                                                                   \
+#define BMI088_KALMAN_ESKF_INSTANCE_DEF(name)                                                                                                                  \
+    ESKF_INSTANCE_DEF(name##_eskf, BMI088_KALMAN_ESKF_N, BMI088_KALMAN_ESKF_M, 0);                                                                             \
     static BMI088KalmanEskfInstance name = {.eskf = &name##_eskf}
 
 /*============================ 公开接口 ============================*/

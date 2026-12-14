@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """BMI088 安装角辨识（不含 yaw）：静态 VOFA CSV → robot_def.h 的安装矩阵
 
-输入是 drvlib_bmi088_kalman_eskf 在 `vofa_enable = 1` 时录到的
-CSV（通道布局见 bmi088_calib.py；本脚本只用 CH4-6 gyro、CH7-9 acc、CH10 dt，
-均为**传感器系**已标定量）。固件里用 app_parameter.h 的
-`GIMBAL_IMU_VOFA_ENABLE = 1`，由 ESKF 自己发 CH1~CH19 标定 VOFA。
+输入是 drvlib_bmi088_kalman_eskf 在 `vofa_enable = 1` 时写出的
+CSV（通道布局见 bmi088_calib.py；本脚本只用块内 CH4-6 gyro、CH7-9 acc、CH10 dt，
+均为**传感器系**已标定量）。固件里 app 控制 VOFA 常发，ESKF 标定块由
+`APP_IMU_VOFA_ENABLE = 1` 写到 `APP_IMU_VOFA_BASE_CH`；app 只需要使能。
+脚本默认 base=26（CH26~CH44），旧的 25 通道数据用 `--base 1`。
 
 原理：
     静止时加速度计测的是比力，方向就是"上"（BMI088 手册 §8.3：朝上的轴读 +1g），
@@ -18,8 +19,8 @@ CSV（通道布局见 bmi088_calib.py；本脚本只用 CH4-6 gyro、CH7-9 acc�
     ⚠ 静止段包含"地面不平"：算出来的 roll/pitch 是"IMU 相对重力"的倾角，
       地面若不水平会整段混进去，本脚本无法把两者分开。
 
-输出：可直接粘贴回 robot_def.h 的 3 个 GIMBAL_IMU_AXIS_* 宏
-      （每个宏是 IMU 该轴在基座系的方向，即安装矩阵 R_{基座←IMU} 的对应列）。
+输出：可直接粘贴回 robot_def.h 的 9 个 CHASSIS_IMU_*_AXIS_* 宏
+      （每个值是安装矩阵 R_{基座←IMU} 的对应分量，即 IMU 某轴在基座系的投影）。
 
 用法：
     python3 bmi088_mount_calib.py static.csv
@@ -38,13 +39,13 @@ CH_GYRO = (4, 6)
 CH_ACC = (7, 9)
 CH_DT = 10
 
-# 与 robot_def.h 的 GIMBAL_IMU_AXIS_X/Y/Z 同步的"当前"安装矩阵（行主序，基座←imu）。
-# 当前值：绕基座 z 90° + 绕 pitch 轴 18.11°（IMU x 沿基座 y，y/z 在 xoz 平面）。
+# 与 robot_def.h 的 CHASSIS_IMU_*_AXIS_* 同步的"当前"安装矩阵（行主序，基座←imu）。
+# 当前值：X=+x, Y=-y, Z=-z（IMU 的 z 轴朝下）。
 # yaw 不可观测：本脚本只会改 roll/pitch，yaw 从这里分解出来原样沿用。
 DEFAULT_CURRENT_ROT = [
-    [0.0, -0.95047, 0.31083],
     [1.0, 0.0, 0.0],
-    [0.0, 0.31083, 0.95047],
+    [0.0, -1.0, 0.0],
+    [0.0, 0.0, -1.0],
 ]
 
 
@@ -130,7 +131,13 @@ def main():
     ap.add_argument("--yaw-deg", type=float, default=None, help="覆盖 yaw（度）；默认沿用当前安装矩阵分解值")
     ap.add_argument("--current-rot", nargs=9, type=float, metavar="R",
                     help="当前安装矩阵（行主序 9 个数），默认 robot_def.h 现值")
+    ap.add_argument("--base", type=int, default=26, help="ESKF 块 CH1 对应的 CSV 通道号；新底盘帧 26，旧 25 通道数据 1")
     a = ap.parse_args()
+
+    global CH_GYRO, CH_ACC, CH_DT
+    CH_GYRO = (a.base + 3, a.base + 5)
+    CH_ACC = (a.base + 6, a.base + 8)
+    CH_DT = a.base + 9
 
     d = load(a.csv)
     t = (d[:, 0] - d[0, 0]) * 1e-6
@@ -152,21 +159,21 @@ def main():
     print(f"帧间隔 dt: 中位 {np.median(dtm):.2f}ms  范围 {dtm.min():.2f}~{dtm.max():.2f}ms")
     if d.shape[1] > CH_DT:
         mdt = d[m, CH_DT]
-        print(f"模块 dt(CH10): 中位 {np.median(mdt):.3f}ms  0 占比 {np.mean(mdt == 0) * 100:.0f}%（0=该帧无新陀螺样本）")
+        print(f"模块 dt(块内 CH10): 中位 {np.median(mdt):.3f}ms  0 占比 {np.mean(mdt == 0) * 100:.0f}%（0=该帧无新陀螺样本）")
         src_bad = []
-        if d.shape[1] > 19:
-            qn = np.linalg.norm(d[m, 16:20], axis=1)
+        if d.shape[1] > a.base + 18:
+            qn = np.linalg.norm(d[m, a.base + 15:a.base + 19], axis=1)
             if np.mean(qn > 0.5) > 0.5 and not (0.8 < np.median(qn) < 1.2 and np.std(qn) < 0.2):
-                src_bad.append("CH16-19 不是单位四元数 → 不是 ESKF 的 VOFA 布局（通道号错位/别的发送者？）")
+                src_bad.append("块内 CH16-19 不是单位四元数 → 不是 ESKF 的 VOFA 布局（通道号错位/别的发送者？）")
         if np.mean((mdt >= 0.0) & (mdt <= 20.0)) < 0.95 or np.mean((mdt > 0.2) & (mdt < 10.0)) < 0.05:
-            src_bad.append("CH10 不是正常的 dt(ms) → 不是 ESKF 的 VOFA 布局")
+            src_bad.append("块内 CH10 不是正常的 dt(ms) → 不是 ESKF 的 VOFA 布局")
         if src_bad:
             for x in src_bad:
                 print(f"⚠ {x}")
-            sys.exit("拒绝分析：请把 app_parameter.h 的 GIMBAL_IMU_VOFA_ENABLE 置 1 后重录")
+            sys.exit("拒绝分析：请把 APP_IMU_VOFA_ENABLE 置 1 后重录（app 控制帧常发，base 默认 26）")
     nrm = np.linalg.norm(ac, axis=1)
     if not (8.0 < np.median(nrm) < 11.0):
-        print(f"⚠ |acc| 中位 {np.median(nrm):.2f} m/s² 不像 1g → CH7-9 可能不是加速度，先核对布局")
+        print(f"⚠ |acc| 中位 {np.median(nrm):.2f} m/s² 不像 1g → 块内 CH7-9 可能不是加速度，先核对布局")
 
     # ---- 静止段筛选：陀螺小 + |acc| 正常 ----
     still = (np.linalg.norm(gy, axis=1) < a.gyro_thresh) & (nrm > a.acc_min)
@@ -192,8 +199,8 @@ def main():
     # R = Rz·Ry·Rx 的第三行 = [−sinθ, cosθ·sinφ, cosθ·cosφ] = R^T·e_z = u
     pitch = np.arctan2(-u[0], np.hypot(u[1], u[2]))
     roll = np.arctan2(u[1], u[2])
-    # 本车 IMU +z 朝上（GIMBAL_IMU_AXIS_Z 的 z 分量为正）；u 是"上"在 IMU 系的方向。
-    tilt = np.degrees(np.arccos(np.clip(u[2], -1.0, 1.0)))  # IMU +z 与竖直向上的夹角
+    # 底盘安装 IMU z 朝下（u≈-z）；u 是"上"在 IMU 系的方向，R·u=+z。
+    tilt = np.degrees(np.arccos(np.clip(abs(u[2]), 0.0, 1.0)))  # IMU 竖直轴与竖直方向的夹角
 
     R_old = np.array(a.current_rot, dtype=float).reshape(3, 3) if a.current_rot else np.array(DEFAULT_CURRENT_ROT)
     yaw_old, pitch_old, roll_old = decompose_zyx(R_old)
@@ -206,10 +213,10 @@ def main():
           f"Δ={wrap_deg(np.degrees(pitch - pitch_old)):+7.3f}°)")
     print(f"  yaw   = {np.degrees(yaw):+9.3f}°   ← 重力观测不到，沿用当前矩阵分解值"
           f"{'（--yaw-deg 覆盖）' if a.yaw_deg is not None else ''}")
-    print(f"  IMU +z 与竖直向上夹角 = {tilt:.3f}°   (逐帧散布 {spread:.3f}°)")
+    print(f"  IMU 竖直轴与竖直方向夹角 = {tilt:.3f}°   (逐帧散布 {spread:.3f}°)")
     # 机械解释：竖直"上"在 IMU 系里的分量（u_x/u_y），用 IMU 自己的轴表示
-    print(f"  IMU +z 相对竖直: 向 +x_imu 偏 {np.degrees(np.arctan2(u[0], u[2])):+.3f}°，"
-          f"向 +y_imu 偏 {np.degrees(np.arctan2(u[1], u[2])):+.3f}°")
+    print(f"  IMU 竖直轴相对竖直: 向 +x_imu 偏 {np.degrees(np.arctan2(u[0], abs(u[2]))):+.3f}°，"
+          f"向 +y_imu 偏 {np.degrees(np.arctan2(u[1], abs(u[2]))):+.3f}°")
 
     # ---- 重建矩阵 ----
     R_new = zyx(yaw, pitch, roll)
@@ -223,9 +230,10 @@ def main():
 
     # 宏按列写：第 j 列 = IMU 第 j 轴在基座系的分量
     names = [("X", 0), ("Y", 1), ("Z", 2)]
-    print("\n── 粘贴到 robot_def.h（只改旋转，GIMBAL_IMU_AXIS_* 三项）──")
+    print("\n── 粘贴到 robot_def.h（只改旋转，CHASSIS_IMU_*_AXIS_* 九项）──")
     for imu_ax, j in names:
-        print(f"#define GIMBAL_IMU_AXIS_{imu_ax} {{{R_new[0, j]:+.8f}f, {R_new[1, j]:+.8f}f, {R_new[2, j]:+.8f}f}}")
+        for base_ax, i in names:
+            print(f"#define CHASSIS_IMU_{imu_ax}_AXIS_{base_ax} ({R_new[i, j]:+.8f}f)")
 
     print("\n备注：1) yaw 不可观测，本次沿用当前值；2) 地面不水平会整段计入倾角；"
           "\n      3) 修正后请把 R_new 的列读回 robot_def.h，重烧后再看 ESKF 的 roll/pitch 是否合理。")
