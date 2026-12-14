@@ -1,6 +1,6 @@
 # lib 层源文件（硬件无关的算法/协议模块）
-# 卡尔曼族统一挂在 lib_kf/ 下：lib_kf_core.h 是三者共用的代数内核，
-# lib_lkf（线性 KF）/ lib_ekf（非线性 EKF）/ lib_eskf（误差状态 ESKF）为同级子模块。
+# 卡尔曼族统一挂在 lib_kf/ 下：lib_kf_core.h 是共用的代数内核；
+# 当前固件只使用 lib_ekf / lib_eskf，lib_lkf 保留为 PC 算法库、不参与本构建。
 set(MODULE_SOURCES
     lib_axis_lite/lib_axis_mit_lite.c
     lib_axis_lite/lib_axis_pid_lite.c
@@ -18,10 +18,9 @@ set(MODULE_SOURCES
     lib_fsm_table/lib_fsm_table.c
     lib_hamming/lib_hamming.c
     lib_hamming/lib_hamming_ext.c
-    lib_imu_transform/lib_imu_transform.c
+    lib_imu_preproc/lib_imu_preproc.c
     lib_kf/lib_ekf/lib_ekf.c
     lib_kf/lib_eskf/lib_eskf.c
-    lib_kf/lib_lkf/lib_lkf.c
     lib_mahony/lib_mahony.c
     lib_math/lib_math.c
     lib_math/lib_math_trig_lut.c
@@ -57,11 +56,10 @@ set(MODULE_INCLUDE_DIRS
     lib_fsm_state
     lib_fsm_table
     lib_hamming
-    lib_imu_transform
+    lib_imu_preproc
     lib_kf
     lib_kf/lib_ekf
     lib_kf/lib_eskf
-    lib_kf/lib_lkf
     lib_mahony
     lib_math
     lib_mit

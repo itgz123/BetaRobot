@@ -12,5 +12,6 @@
     "*.cxx": "cpp",
     "*.cc": "cpp"
   },
-  "C_Cpp.autoAddFileAssociations": false // 防止 C/C++ 插件自动修改文件关联
+  "C_Cpp.autoAddFileAssociations": false,
+  "cortex-debug.variableUseNaturalFormat": true // 防止 C/C++ 插件自动修改文件关联
 }

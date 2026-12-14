@@ -4,7 +4,7 @@
  *
  * @note 本模块只负责与器件通信：寄存器读写/初始化/自检、原始数据 → 物理量
  *       （按数据手册灵敏度）、时间戳、温度、在线状态。不做零偏/标度/正交等
- *       标定，也不做姿态解算 —— 标定与滤波见 drvlib_bmi088_kalman。
+ *       标定，也不做姿态解算 —— 标定与滤波见 drvlib_bmi088_kalman_eskf。
  * @note 片选由 DRV 层通过 GPIO 接口控制
  * @note 中断模式使用循环缓冲 + 线性插值对齐 acc/gyro 时间戳
  *
@@ -92,7 +92,7 @@ typedef enum : uint8_t
  * @note 包含硬件枚举和传感器运行时参数。
  *       硬件枚举由 Config 传给子模块，Register 只负责注册。
  * @note 不带标定参数：本层输出的是"未补偿的物理量"，零偏/标度等由
- *       drvlib_bmi088_kalman 统一处理（原先的 gyro_offset/acc_offset 已移除）。
+ *       drvlib_bmi088_kalman_eskf 统一处理（原先的 gyro_offset/acc_offset 已移除）。
  */
 typedef struct
 {

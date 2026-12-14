@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """BMI088 安装角辨识（不含 yaw）：静态 VOFA CSV → robot_def.h 的安装矩阵
 
-输入是 drvlib_bmi088_{kalman,mahony} 在 `vofa_enable = 1` 时录到的 CSV
-（通道布局见 bmi088_calib.py；本脚本只用 CH4-6 gyro、CH7-9 acc、CH10 dt）。
+输入是 drvlib_bmi088_kalman_eskf 在 `vofa_enable = 1` 时录到的
+CSV（通道布局见 bmi088_calib.py；本脚本只用 CH4-6 gyro、CH7-9 acc、CH10 dt，
+均为**传感器系**已标定量）。固件里用 app_parameter.h 的
+`GIMBAL_IMU_CALIB_VOFA = 1` 切到标定数据模式，别用 app 的 30 通道普通日志。
 
 原理：
     静止时加速度计测的是比力，方向就是"上"（BMI088 手册 §8.3：朝上的轴读 +1g），
-    记 u = acc/|acc| 为"上"在 **IMU 系**里的单位矢量。安装矩阵 R（chassis←imu）
+    记 u = acc/|acc| 为"上"在 **IMU 系**里的单位矢量。安装矩阵 R（基座←imu）
     必须满足 R·u = (0,0,1)ᵀ。这是一个矢量约束，只有 2 个自由度 ⇒ **绕竖直轴的
     偏航不可观测**：R→Rz(α)·R 对任何 α 都满足约束。
 
@@ -16,16 +18,17 @@
     ⚠ 静止段包含"地面不平"：算出来的 roll/pitch 是"IMU 相对重力"的倾角，
       地面若不水平会整段混进去，本脚本无法把两者分开。
 
-输出：可直接粘贴回 robot_def.h 的 9 个 CHASSIS_IMU_*_AXIS_* 宏
-      （矩阵按列写：第 1 列 = IMU x 轴在底盘系的分量，以此类推）。
+输出：可直接粘贴回 robot_def.h 的 3 个 GIMBAL_IMU_AXIS_* 宏
+      （每个宏是 IMU 该轴在基座系的方向，即安装矩阵 R_{基座←IMU} 的对应列）。
 
 用法：
-    python3 bmi088_mount_calib.py ignore/vofa+.csv
+    python3 bmi088_mount_calib.py static.csv
     python3 bmi088_mount_calib.py static.csv --skip 5 --tail 60
-    python3 bmi088_mount_calib.py static.csv --yaw-deg 135 --current-rot ...
+    python3 bmi088_mount_calib.py static.csv --yaw-deg 90 --current-rot ...
 """
 
 import argparse
+import csv
 import sys
 
 import numpy as np
@@ -35,21 +38,40 @@ CH_GYRO = (4, 6)
 CH_ACC = (7, 9)
 CH_DT = 10
 
-# 与 app/half_rudder_chassis/robot_def.h 同步的"当前"安装矩阵（行主序，chassis←imu）
-# 物理含义：x_imu=(1,1,0)/√2、y_imu=(1,-1,0)/√2、z_imu=(0,0,-1)（z 朝下），
-# 倾角取 2026-10-29 实测 roll -179.468° / pitch +1.003°，yaw=45° 由机械安装给定。
+# 与 robot_def.h 的 GIMBAL_IMU_AXIS_X/Y/Z 同步的"当前"安装矩阵（行主序，基座←imu）。
+# 当前值：绕基座 z 90° + 绕 pitch 轴 18.11°（IMU x 沿基座 y，y/z 在 xoz 平面）。
 # yaw 不可观测：本脚本只会改 roll/pitch，yaw 从这里分解出来原样沿用。
 DEFAULT_CURRENT_ROT = [
-    [0.70699855, 0.70696135, -0.01893962],
-    [0.70699855, -0.70719120, -0.00580239],
-    [-0.01749600, -0.00928800, -0.99980379],
+    [0.0, -0.95047, 0.31083],
+    [1.0, 0.0, 0.0],
+    [0.0, 0.31083, 0.95047],
 ]
 
 
 def load(path):
-    d = np.loadtxt(path, delimiter=",", skiprows=1)
-    if d.ndim == 1:
-        d = d[None, :]
+    """读 VOFA+ CSV 并丢掉记录损坏行（字段数不对/缺时间戳/天文数字）。"""
+    with open(path, encoding="utf-8") as f:
+        rows = list(csv.reader(f))
+    if not rows:
+        sys.exit(f"{path}: 空文件")
+    ncol = len(rows[0])
+    out = []
+    dropped = 0
+    for r in rows[1:]:
+        try:
+            v = [float(x) for x in r]
+        except ValueError:
+            dropped += 1
+            continue
+        if len(v) != ncol or not (1e6 < v[0] < 1e13) or any(abs(x) > 1e6 for x in v[1:]):
+            dropped += 1
+            continue
+        out.append(v)
+    if not out:
+        sys.exit(f"{path}: 没有有效数据行（全部被当作损坏行丢弃）")
+    d = np.asarray(out)
+    if dropped:
+        print(f"（丢弃损坏行 {dropped}）")
     if d.shape[1] <= CH_ACC[1]:
         sys.exit(f"CSV 只有 {d.shape[1]} 列，至少需要 CH9（acc z）。确认 vofa_enable 已打开。")
     return d
@@ -131,6 +153,17 @@ def main():
     if d.shape[1] > CH_DT:
         mdt = d[m, CH_DT]
         print(f"模块 dt(CH10): 中位 {np.median(mdt):.3f}ms  0 占比 {np.mean(mdt == 0) * 100:.0f}%（0=该帧无新陀螺样本）")
+        src_bad = []
+        if d.shape[1] > 19:
+            qn = np.linalg.norm(d[m, 16:20], axis=1)
+            if np.mean(qn > 0.5) > 0.5 and not (0.8 < np.median(qn) < 1.2 and np.std(qn) < 0.2):
+                src_bad.append("CH16-19 不是单位四元数 → 不是 IMU 模块的 VOFA 布局（app 普通日志？）")
+        if np.mean((mdt >= 0.0) & (mdt <= 20.0)) < 0.95 or np.mean((mdt > 0.2) & (mdt < 10.0)) < 0.05:
+            src_bad.append("CH10 不是正常的 dt(ms) → 不是 IMU 模块的 VOFA 布局")
+        if src_bad:
+            for x in src_bad:
+                print(f"⚠ {x}")
+            sys.exit("拒绝分析：请把 app_parameter.h 的 GIMBAL_IMU_CALIB_VOFA 置 1 后重录")
     nrm = np.linalg.norm(ac, axis=1)
     if not (8.0 < np.median(nrm) < 11.0):
         print(f"⚠ |acc| 中位 {np.median(nrm):.2f} m/s² 不像 1g → CH7-9 可能不是加速度，先核对布局")
@@ -159,7 +192,8 @@ def main():
     # R = Rz·Ry·Rx 的第三行 = [−sinθ, cosθ·sinφ, cosθ·cosφ] = R^T·e_z = u
     pitch = np.arctan2(-u[0], np.hypot(u[1], u[2]))
     roll = np.arctan2(u[1], u[2])
-    tilt = np.degrees(np.arccos(np.clip(-u[2], -1.0, 1.0)))  # 与“z 朝正上方”的夹角
+    # 本车 IMU +z 朝上（GIMBAL_IMU_AXIS_Z 的 z 分量为正）；u 是"上"在 IMU 系的方向。
+    tilt = np.degrees(np.arccos(np.clip(u[2], -1.0, 1.0)))  # IMU +z 与竖直向上的夹角
 
     R_old = np.array(a.current_rot, dtype=float).reshape(3, 3) if a.current_rot else np.array(DEFAULT_CURRENT_ROT)
     yaw_old, pitch_old, roll_old = decompose_zyx(R_old)
@@ -172,10 +206,10 @@ def main():
           f"Δ={wrap_deg(np.degrees(pitch - pitch_old)):+7.3f}°)")
     print(f"  yaw   = {np.degrees(yaw):+9.3f}°   ← 重力观测不到，沿用当前矩阵分解值"
           f"{'（--yaw-deg 覆盖）' if a.yaw_deg is not None else ''}")
-    print(f"  合倾角（IMU 的 -z 与竖直方向夹角）= {tilt:.3f}°   (逐帧散布 {spread:.3f}°)")
-    # 机械解释：IMU 的 +z（名义朝下）相对真实竖直偏了多少，用 IMU 自己的轴表示
-    print(f"  IMU 的 +z（名义朝下）相对竖直: 向 +x_imu 偏 {np.degrees(np.arctan2(-u[0], -u[2])):+.3f}°，"
-          f"向 +y_imu 偏 {np.degrees(np.arctan2(-u[1], -u[2])):+.3f}°")
+    print(f"  IMU +z 与竖直向上夹角 = {tilt:.3f}°   (逐帧散布 {spread:.3f}°)")
+    # 机械解释：竖直"上"在 IMU 系里的分量（u_x/u_y），用 IMU 自己的轴表示
+    print(f"  IMU +z 相对竖直: 向 +x_imu 偏 {np.degrees(np.arctan2(u[0], u[2])):+.3f}°，"
+          f"向 +y_imu 偏 {np.degrees(np.arctan2(u[1], u[2])):+.3f}°")
 
     # ---- 重建矩阵 ----
     R_new = zyx(yaw, pitch, roll)
@@ -187,15 +221,14 @@ def main():
     if np.degrees(rot_angle(R_new, R_old)) < 3 * spread:
         print("  ⚠ 修正角与噪声同量级：这次数据不足以说明安装角与现有值有差别")
 
-    # 宏按列写：第 j 列 = IMU 第 j 轴在底盘系的分量
+    # 宏按列写：第 j 列 = IMU 第 j 轴在基座系的分量
     names = [("X", 0), ("Y", 1), ("Z", 2)]
-    print("\n── 粘贴到 robot_def.h（只改旋转，CHASSIS_IMU_POS_* 位置项不动）──")
+    print("\n── 粘贴到 robot_def.h（只改旋转，GIMBAL_IMU_AXIS_* 三项）──")
     for imu_ax, j in names:
-        for ch_ax, i in names:
-            print(f"#define CHASSIS_IMU_{imu_ax}_AXIS_{ch_ax} ({R_new[i, j]:+.8f}f)")
+        print(f"#define GIMBAL_IMU_AXIS_{imu_ax} {{{R_new[0, j]:+.8f}f, {R_new[1, j]:+.8f}f, {R_new[2, j]:+.8f}f}}")
 
     print("\n备注：1) yaw 不可观测，本次沿用当前值；2) 地面不水平会整段计入倾角；"
-          "\n      3) 修正后请把 R_new 的列读回 robot_def.h，重烧后再看 CH1~3 的姿态是否合理。")
+          "\n      3) 修正后请把 R_new 的列读回 robot_def.h，重烧后再看 ESKF 的 roll/pitch 是否合理。")
 
 
 if __name__ == "__main__":

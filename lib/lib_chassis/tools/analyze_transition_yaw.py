@@ -804,14 +804,14 @@ def main():
                       "（按手册：静止时该轴读数应为 +g）")
                 if ang[int(np.argmax(np.abs(up)))] > 20.0:
                     print("    ⚠ 没有任何一根机体系轴接近竖直 ⇒ IMU 装得很斜（欧拉角奇异区）")
-                # 静止段原始陀螺中位 = 写进 s_bmi088_calib.gyro.bias 的候选值。
+                # 静止段原始陀螺中位 = 写进 s_bmi088_calib_eskf.gyro.bias 的候选值。
                 # yaw 是纯积分：不标零偏，航向环会按残余零偏慢性漂（见 [13] 的说明）。
                 gb = np.array([np.median(gx[rest_raw]), np.median(gy[rest_raw]),
                                np.median(gz[rest_raw])])
                 print(f"    静止段陀螺零偏候选（rad/s）：({gb[0]:+.6f}, {gb[1]:+.6f}, "
                       f"{gb[2]:+.6f}) = ({math.degrees(gb[0]):+.3f}, "
                       f"{math.degrees(gb[1]):+.3f}, {math.degrees(gb[2]):+.3f})°/s"
-                      " ⇒ 写进 s_bmi088_calib.gyro.bias")
+                      " ⇒ 写进 s_bmi088_calib_eskf.gyro.bias")
 
                 # 自旋帧：优先用 ch34/35 判纯自旋；没有就退化为"有自旋指令"帧
                 if args.wv_l_ref > 0 and a.shape[1] > max(args.wv_l_ref, args.wv_r_ref):

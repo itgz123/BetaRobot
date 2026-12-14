@@ -1,0 +1,167 @@
+== lib_imu_preproc tests ==
+
+[1] init / config validation
+ok   : init NULL inst rejected
+ok   : init NULL cfg rejected
+ok   : alpha > 1 rejected
+ok   : NaN alpha rejected (不被 0=缺省 吞掉)
+ok   : negative gate tol rejected
+ok   : non-orthogonal mount rejected
+ok   : reflection (det=-1) rejected
+ok   : update before init rejected
+ok   : output invalid after NOT_INIT
+ok   : output temp_filt NAN after NOT_INIT
+
+[2] identity link (no calib, identity mount)
+ok   : init ok
+ok   : update ok
+ok   : gyro.x passthrough
+ok   : gyro.y passthrough
+ok   : gyro.z passthrough
+ok   : acc.z passthrough (比力，不扣重力)
+ok   : acc_norm == g
+ok   : acc_dev_g == 0
+ok   : r_inflate == 1
+ok   : tilt_meas_ok == 1
+ok   : valid && fresh
+ok   : dt echoed
+ok   : temp_filt == 25 (首次直接装载)
+ok   : alpha == 0 on first sample (只播种)
+
+[3] calibration order (bias → misalign → scale)
+ok   : init Rz90 + bias
+ok   : update Rz90
+ok   : bias removed then rotated: gyro.x == 0
+ok   : bias removed then rotated: gyro.y == 0.5
+ok   : reported gyro_bias.x == 0.5
+ok   : gyro_sensor.x stays in sensor frame (calibrated)
+ok   : gyro_sensor.y == 0 (not rotated)
+ok   : init misalign+scale
+ok   : update misalign+scale
+ok   : (1 - 0.1*1)/2 == 0.45
+ok   : y untouched
+ok   : init acc bias
+ok   : update acc bias
+ok   : acc bias removed → |acc| == g
+ok   : acc_dev_g == 0 after bias
+ok   : tilt_meas_ok after acc bias
+ok   : CalibLoad(NULL): zeros + scale 1
+
+[4] temperature compensation
+ok   : init
+ok   : update no temp
+ok   : no temp → bias == calib
+ok   : no temp → temp_filt NAN
+ok   : update 35C
+ok   : first valid temp seeded directly
+ok   : bias = 0.01 + 0.001*(35-25)
+ok   : raw 0.02 - bias 0.02 == 0
+ok   : update temp NAN
+ok   : temp_filt held
+ok   : bias held
+ok   : update 45C
+ok   : LPF alpha 0.01 → 35.1
+ok   : update after reset
+ok   : reset → temp_filt NAN
+ok   : reset → ΔT back to 0
+
+[5] dt contract (dt==0 / clamp)
+ok   : init
+ok   : seed
+ok   : step
+ok   : alpha.z = 0.2/0.002 = 100
+ok   : dt==0
+ok   : dt==0 → fresh == 0
+ok   : dt==0 → valid == 1
+ok   : dt==0 → out.dt == 0
+ok   : dt==0 → alpha held
+ok   : dt==0 → gyro re-emitted
+ok   : seed alpha was 0
+ok   : huge dt
+ok   : dt clamped to dt_max
+ok   : alpha uses clamped dt
+
+[6] alpha clamp / low-pass
+ok   : init alpha_limit=50 rc=0.01
+ok   : seed
+ok   : step
+ok   : alpha clamped to 50 then LPF 1/6
+ok   : steady iterations ok
+ok   : alpha decays to 0 when gyro stops changing
+
+[6.5] gyro-rate gate
+ok   : init gyro_gate=1.0
+ok   : slow spin
+ok   : |w|=0.5 < 1.0 -> tilt_meas_ok
+ok   : fast spin
+ok   : |w|=2.0 > 1.0 -> tilt_meas_ok=0
+ok   : fast spin 仍 valid（数据不丢）
+ok   : init gyro_gate=0
+ok   : gate off
+ok   : gate off -> fast spin 仍 tilt_meas_ok
+
+[7] lever arm (centripetal / tangential)
+ok   : init r=(1,0,0)
+ok   : seed omega
+ok   : steady omega
+ok   : steady → alpha 0
+ok   : centripetal -ω×(ω×r) → +4
+ok   : z untouched
+ok   : acc_norm includes centripetal
+ok   : omega step
+ok   : alpha.z = (2.1-2.0)/0.01
+ok   : centripetal with new omega (2.1²)
+ok   : tangential -α×r → -10
+ok   : init r=0
+ok   : r=0 seed
+ok   : r=0 step
+ok   : r=0 → no centripetal
+ok   : r=0 → no tangential
+
+[8] quality metrics (gate 只出指标，不改数据)
+ok   : init
+ok   : dev=2
+ok   : acc_dev_g == 2
+ok   : r_inflate = 1+10*(2/3)²
+ok   : dev=2 → tilt_meas_ok
+ok   : acc 不被门限改写（仍然是比力）
+ok   : dev=2 → valid 仍为 1
+ok   : dev=4
+ok   : dev=4 → tilt_meas_ok == 0
+ok   : r_inflate clamped to 1+max
+ok   : dev=4 → valid 仍为 1（不丢帧）
+ok   : dev=4 → acc 未被清零
+ok   : init r=1
+ok   : r=1 seed
+ok   : r=1 steady
+ok   : dev 基于杆臂补偿后的 |acc|
+ok   : init
+ok   : valid=0
+ok   : in.valid=0 → out.valid=0, fresh=0
+ok   : in.valid=0 → tilt_meas_ok=0
+
+[9] error input does not corrupt state
+ok   : init
+ok   : good sample
+ok   : NaN gyro rejected
+ok   : NaN → out.valid=0
+ok   : NaN → temp_filt NAN
+ok   : Inf acc rejected
+ok   : negative dt rejected
+ok   : recover after bad input
+ok   : recover → valid
+ok   : recover → temp_filt preserved
+ok   : re-init with bad mount rejected
+ok   : old config still works
+ok   : old config still identity
+
+[10] actual chassis mount (z 朝下)
+ok   : init actual mount
+ok   : update actual mount
+ok   : z down → acc.z == +g after mount
+ok   : actual mount static → dev == 0
+ok   : actual mount static → tilt_meas_ok
+ok   : update yaw rate
+ok   : yaw rate sign restored to chassis +z
+
+PASS: 0 failure(s)
