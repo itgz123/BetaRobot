@@ -4,7 +4,7 @@
 输入是 drvlib_bmi088_kalman_eskf 在 `vofa_enable = 1` 时录到的
 CSV（通道布局见 bmi088_calib.py；本脚本只用 CH4-6 gyro、CH7-9 acc、CH10 dt，
 均为**传感器系**已标定量）。固件里用 app_parameter.h 的
-`GIMBAL_IMU_CALIB_VOFA = 1` 切到标定数据模式，别用 app 的 30 通道普通日志。
+`GIMBAL_IMU_VOFA_ENABLE = 1`，由 ESKF 自己发 CH1~CH19 标定 VOFA。
 
 原理：
     静止时加速度计测的是比力，方向就是"上"（BMI088 手册 §8.3：朝上的轴读 +1g），
@@ -157,13 +157,13 @@ def main():
         if d.shape[1] > 19:
             qn = np.linalg.norm(d[m, 16:20], axis=1)
             if np.mean(qn > 0.5) > 0.5 and not (0.8 < np.median(qn) < 1.2 and np.std(qn) < 0.2):
-                src_bad.append("CH16-19 不是单位四元数 → 不是 IMU 模块的 VOFA 布局（app 普通日志？）")
+                src_bad.append("CH16-19 不是单位四元数 → 不是 ESKF 的 VOFA 布局（通道号错位/别的发送者？）")
         if np.mean((mdt >= 0.0) & (mdt <= 20.0)) < 0.95 or np.mean((mdt > 0.2) & (mdt < 10.0)) < 0.05:
-            src_bad.append("CH10 不是正常的 dt(ms) → 不是 IMU 模块的 VOFA 布局")
+            src_bad.append("CH10 不是正常的 dt(ms) → 不是 ESKF 的 VOFA 布局")
         if src_bad:
             for x in src_bad:
                 print(f"⚠ {x}")
-            sys.exit("拒绝分析：请把 app_parameter.h 的 GIMBAL_IMU_CALIB_VOFA 置 1 后重录")
+            sys.exit("拒绝分析：请把 app_parameter.h 的 GIMBAL_IMU_VOFA_ENABLE 置 1 后重录")
     nrm = np.linalg.norm(ac, axis=1)
     if not (8.0 < np.median(nrm) < 11.0):
         print(f"⚠ |acc| 中位 {np.median(nrm):.2f} m/s² 不像 1g → CH7-9 可能不是加速度，先核对布局")

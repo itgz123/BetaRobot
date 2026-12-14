@@ -5,10 +5,9 @@
 陀螺/加速度、温度、本帧生效零偏写进 VOFA 通道并自己发帧，VOFA+ 存成 CSV 就是
 本脚本的输入。
 
-固件里用 app_parameter.h 的 `GIMBAL_IMU_CALIB_VOFA = 1` 切换到"标定数据模式"：
-该模式会关掉 app 的 CH1~CH30 遥测，改由 ESKF 自己发 CH1~CH19。**不要用
-app 的 CH1~CH30 普通日志跑这个脚本**——那里 CH7-9 是 |acc|/yaw_rate/yaw 位置，
-CH13-15 是 yaw PID 量，没有传感器系 acc 和温度，脚本会因布局自检拒绝。
+固件里用 app_parameter.h 的 `GIMBAL_IMU_VOFA_ENABLE = 1`：由 ESKF 自己发
+CH1~CH19（app 本身不再发 VOFA）。CSV 必须是这个标定布局；旧固件/其它发送者
+的通道号可能对不上，脚本会因布局自检拒绝。
 
 通道约定（ESKF 模块的 VOFA 布局，沿用旧 LKF 的通道号）：
     CH1-3  euler roll/pitch/yaw (rad)      CH11   yaw_rate (rad/s)
@@ -154,8 +153,8 @@ def source_problems(quat, dtm):
     """先判断 CSV 是不是 IMU 模块自己的 VOFA 标定布局（quat + dt）。
 
     ESKF 模块在 vofa_enable=1 时 CH16-19 是单位四元数、CH10 是 dt(ms)；
-    app 的 CH1~CH30 普通日志里 CH16-19 是目标 yaw/DM 状态/状态机、CH10 是 yaw 速度。
-    先做这一步，避免拿普通日志继续算出荒唐的温度系数再报错。
+    通道号错位/别的固件布局时这两条会对不上。先做这一步，避免继续算出荒唐的
+    温度系数再报错。
     """
     p = []
     if quat is not None:
@@ -163,11 +162,11 @@ def source_problems(quat, dtm):
         if np.mean(qn > 0.5) > 0.5:
             if not (0.8 < np.median(qn) < 1.2 and np.std(qn) < 0.2):
                 p.append(f"CH16-19 不是单位四元数（|q| 中位 {np.median(qn):.2f}, σ {np.std(qn):.2f}）"
-                         f" → 不是 IMU 模块的 VOFA 布局（app 的 30 通道普通日志？）")
+                         f" → 不是 ESKF 的 VOFA 布局（通道号错位/别的发送者？）")
     if dtm is not None:
         if np.mean((dtm >= 0.0) & (dtm <= 20.0)) < 0.95:
             p.append(f"CH10 dt 有 {100 * np.mean((dtm < 0.0) | (dtm > 20.0)):.1f}% 在 0~20ms 之外"
-                     f" → CH10 可能不是 dt（app 普通布局？）")
+                     f" → CH10 可能不是 dt（通道号错位/别的布局？）")
         if np.mean((dtm > 0.2) & (dtm < 10.0)) < 0.05:
             p.append(f"CH10 只有 {100 * np.mean((dtm > 0.2) & (dtm < 10.0)):.1f}% 是 0.2~10ms 的有效 dt"
                      f" → 可能不是 dt，或模块没有有效陀螺样本")
@@ -177,9 +176,8 @@ def source_problems(quat, dtm):
 def layout_problems(ac, eu, bias_col, quat, dtm, yaw_rate_meas, expected_yaw_rate, se_z, sl):
     """通道表自检。
 
-    老固件（2026-09-19 改 VOFA 之前）的录法通道号完全不同，那时 CSV 里的
-    CH13-15 根本不是"生效零偏"；app 的 30 通道普通日志也不是 IMU 模块的
-    VOFA 布局（CH10 是 yaw 速度、CH16-19 不是四元数）。逐通道对不上就会
+    旧固件/其它发送者的录法通道号可能完全不同，那时 CSV 里的 CH13-15 根本
+    不是"生效零偏"、CH10 不是 dt、CH16-19 不是四元数。逐通道对不上就会
     **静默算出错的零偏**，所以宁可拒绝输出，也不能让人粘进 app。
     返回问题列表（空 = 布局可信）。"""
     p = []
@@ -189,20 +187,20 @@ def layout_problems(ac, eu, bias_col, quat, dtm, yaw_rate_meas, expected_yaw_rat
     # 只要求是 ±π 内的欧拉角：倒装时 roll 会收敛到 ≈π，不能按 ±90° 判
     if np.abs(eu[sl]).max() > np.pi + 0.05:
         p.append(f"CH1-3 超出 ±π 量级（max={np.abs(eu[sl]).max():.2f}）→ 可能不是 euler")
-    # ESKF 的 VOFA 布局 CH16-19 是单位四元数（全 0 时跳过）。app 的普通 30 通道
-    # 日志里 CH16-19 是目标 yaw / DM 状态 / 状态机，范数不是 1，这一条能把它挡下来。
+    # ESKF 的 VOFA 布局 CH16-19 是单位四元数（全 0 时跳过）；其它发送者的
+    # CH16-19 往往不是四元数，范数不是 1，这一条能把它挡下来。
     if quat is not None:
         qn = np.linalg.norm(quat[sl], axis=1)
         if np.mean(qn > 0.5) > 0.5:
             if not (0.8 < np.median(qn) < 1.2 and np.std(qn) < 0.2):
                 p.append(f"CH16-19 不是单位四元数（|q| 中位 {np.median(qn):.2f}, σ {np.std(qn):.2f}）"
-                         f" → 不是 IMU 模块的 VOFA 布局（app 的 30 通道普通日志？）")
-    # CH10 是模块的陀螺 dt（ms）；app 普通布局的 CH10 是 yaw 速度 (rad/s)。
+                         f" → 不是 ESKF 的 VOFA 布局（通道号错位/别的发送者？）")
+    # CH10 是模块的陀螺 dt（ms）；别的布局的 CH10 可能是别的量。
     if dtm is not None:
         dtw = dtm[sl]
         if np.mean((dtw >= 0.0) & (dtw <= 20.0)) < 0.95:
             p.append(f"CH10 dt 有 {100 * np.mean((dtw < 0.0) | (dtw > 20.0)):.1f}% 在 0~20ms 之外"
-                     f" → CH10 可能不是 dt（app 普通布局？）")
+                     f" → CH10 可能不是 dt（通道号错位/别的布局？）")
         if np.mean((dtw > 0.2) & (dtw < 10.0)) < 0.05:
             p.append(f"CH10 只有 {100 * np.mean((dtw > 0.2) & (dtw < 10.0)):.1f}% 是 0.2~10ms 的有效 dt"
                      f" → 可能不是 dt，或模块没有有效陀螺样本")
@@ -268,8 +266,8 @@ def main():
         print("\n⚠ 这不是 IMU 模块的 VOFA 标定布局 —— 拒绝分析：")
         for x in src_probs:
             print(f"   - {x}")
-        print("   请把 app_parameter.h 的 GIMBAL_IMU_CALIB_VOFA 置 1 后重录；"
-              "该模式关掉 app 的 CH1~CH30，改由 ESKF 自己发 CH1~CH19。")
+        print("   请把 app_parameter.h 的 GIMBAL_IMU_VOFA_ENABLE 置 1 后重录；"
+              "此时由 ESKF 自己发 CH1~CH19。")
         sys.exit(2)
 
     print(f"文件: {a.csv}")
@@ -447,10 +445,10 @@ def main():
         print("\n⚠ 通道布局自检没通过 —— 拒绝输出标定值（粘进去就是错的）：")
         for x in probs:
             print(f"   - {x}")
-        print("   本脚本按 drvlib_bmi088_kalman_eskf.h 的 VOFA 通道表解析；"
-              "app 的 30 通道普通日志（CH1~CH30）不能用于标定。\n"
-              "   请把 app_parameter.h 的 GIMBAL_IMU_CALIB_VOFA 置 1 后重录，"
-              "此时关掉 app 的 CH1~CH30，改由 ESKF 自己发 CH1~CH19。")
+        print("   本脚本按 drvlib_bmi088_kalman_eskf.h 的 CH1~CH19 标定 VOFA 通道表解析；"
+              "旧固件/其它发送者的日志不能用于标定。\n"
+              "   请把 app_parameter.h 的 GIMBAL_IMU_VOFA_ENABLE 置 1 后重录，"
+              "此时由 ESKF 自己发 CH1~CH19。")
         sys.exit(2)
 
     # ---- 噪声/Allan：回答"该录多久" ----
