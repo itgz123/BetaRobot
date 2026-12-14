@@ -6,6 +6,24 @@
  *       这里额外负责软件过滤分发（含可选 LIST 查表加速）、发送溯源与逐帧结果收口、
  *       错误分类统计与总线级错误广播。
  *       本文件仅在 BSP_CAN_IP == BSP_CAN_IP_BXCAN 时编译。
+ *
+ * @warning 已知同类问题（bxCAN 尚未修，仅标注；对应修复见 2026-12-14 同一次提交的
+ *          bsp_fdcan.c，移植时对照同名函数）：
+ *   ① 发送超时分支 CANAbortAllTx() 取消的是**整条 CAN 的全部邮箱**：同一条 CAN 上其他
+ *      实例的在途帧也会被取消并收到 BSP_HW_ERR。超时是实例级事实，应只取消本实例自己
+ *      的帧（FDCAN 侧记录每帧所在的 Tx FIFO 元素号，FDCAN_AbortInstanceTx() 只写本实例
+ *      的 TXBCR 位并只回收本实例的 marker）。
+ *   ② s_can_started 只在 CANConfig 全部成功后置 1、从不复位；CANConfig 中途失败（如
+ *      HAL_CAN_Start 失败）后没有入口会重配外设，CANRecover 又因 !s_can_started 直接
+ *      返回 BSP_BUSY → 该 CAN 永久不可用。FDCAN 侧把启动序列抽成 FDCAN_StartPeripheral()
+ *      （进入先清 0、成功才置 1），并让 CANRecover 检测到外设未运行（标志为 0 或
+ *      State != BUSY）时重新拉起。
+ *   ③ 发送路径的"判空 → 入队"不是原子的，HAL_CAN_AddTxMessage() 本身也不可重入：任务
+ *      与 Tx 完成中断（comm 在回调里续发）或两个任务并发时可能选中同一个邮箱，后写者
+ *      覆盖前者（帧丢失、owner 被覆盖、结果错付）。FDCAN 侧已用关中断临界区包住
+ *      "判空 → 分配 marker → 入队"。
+ *      （bxCAN 只有 3 个邮箱、无 marker 池，不存在 FDCAN 的槽泄漏本身，但这是同一类竞态。）
+ * @note 上述问题复现时，在 git log 里搜索 2026-12-14 的 bsp_fdcan.c 提交即可找到参考修复。
  */
 
 #include "bsp_can.h"
@@ -666,6 +684,8 @@ BSP_Status_e CANTransmit(CANInstance *instance, const CAN_Pack_s *pack, uint32_t
                     // 即"用丢帧换回发送能力"；超时设得过短时，健康但拥塞的总线也可能命中。
                     BSPLOG(&g_can_log, LOG_LEVEL_WARNING, "CAN TX mailbox timeout (can_e=%d, id=0x%lX), abort queued frames!", instance->can_e,
                            (unsigned long)pack->id);
+                    /* ★ 已知同类问题①（见文件头 @warning，FDCAN 已修）：CANAbortAllTx 取消的是
+                     *   整条 CAN 的全部邮箱，同 CAN 上其他实例的在途帧也会被取消。 */
                     (void)CANAbortAllTx(instance);
                     return CAN_BxcanTxFail(instance, BSP_TIMEOUT);
                 }
@@ -673,6 +693,8 @@ BSP_Status_e CANTransmit(CANInstance *instance, const CAN_Pack_s *pack, uint32_t
         }
     }
 
+    // ★ 已知同类问题③（见文件头 @warning，FDCAN 已修）：判空与入队非原子、
+    //   HAL_CAN_AddTxMessage 非可重入，同 CAN 的并发上下文可能选中同一个邮箱。
     // 加入发送邮箱
     if (HAL_CAN_AddTxMessage(instance->map.handle, &tx_header, pack->data, &mailbox) != HAL_OK)
     {
@@ -737,6 +759,8 @@ BSP_Status_e CANRecover(CANInstance *instance)
     if (can_idx >= CAN_NUM_MAX)
         return BSP_PARAM_ERR;
 
+    // ★ 已知同类问题②（见文件头 @warning，FDCAN 已修）：s_can_started 只置不清；这里直接
+    //   返回 BUSY，外设起不来时没有任何入口会重配。
     // 外设没启动（CANConfig 未成功）时既没有邮箱占用也没有可读的寄存器状态，无从恢复
     if (!s_can_started[can_idx])
     {

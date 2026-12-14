@@ -263,8 +263,8 @@ CAN 的典型故障不是"报错"，而是**不报错地发不出去**：
 | ------------------- | ------------------------------------------------------------------------------------------------ |
 | `CANRegister`       | `BSP_PARAM_ERR`（实例为空 / 重复注册 / 超实例数）                                                 |
 | `CANConfig`         | `BSP_PARAM_ERR`（参数/`can_e` 越界/模式非法、BxCAN 非 CLASSIC、FDCAN FrameFormat 不匹配）/ `BSP_HW_ERR`（板级映射缺失或 HAL 初始化失败） |
-| `CANTransmit`       | `BSP_PARAM_ERR`（空指针/长度越界/帧类型非法/帧类型与工作模式不兼容）<br>`BSP_BUSY`（邮箱/FIFO 满且不等待或中断里不等待）<br>`BSP_TIMEOUT`（等资源耗尽 `timeout_ms`，已顺手取消占用的邮箱/FIFO 并逐帧通知发起者）<br>`BSP_HW_ERR`（`HAL_*_AddTxMessage` 失败，或实例尚未成功 `CANConfig`——handle 为 NULL） |
-| `CANRecover`        | `BSP_PARAM_ERR`（实例/句柄为空）/ `BSP_BUSY`（**没动作**：外设没启动，或入口自证判据不成立——见 §6.4.1）/ `BSP_OK`（刚做过恢复动作且总线可用）/ `BSP_HW_ERR`（做了动作但恢复后仍不可用，已计 `recover_fail`） |
+| `CANTransmit`       | `BSP_PARAM_ERR`（空指针/长度越界/帧类型非法/帧类型与工作模式不兼容）<br>`BSP_BUSY`（邮箱/FIFO 满且不等待或中断里不等待）<br>`BSP_TIMEOUT`（等资源耗尽 `timeout_ms`，**只取消本实例自己的**在途帧并逐帧通知发起者；总线级全部取消由 `CANRecover` 做）<br>`BSP_HW_ERR`（`HAL_*_AddTxMessage` 失败，或实例尚未成功 `CANConfig`——handle 为 NULL） |
+| `CANRecover`        | `BSP_PARAM_ERR`（实例/句柄为空）/ `BSP_BUSY`（**没动作**：入口自证判据不成立——见 §6.4.1）/ `BSP_OK`（刚做过恢复动作且总线可用；含"外设不在运行 → 重新启动"）/ `BSP_HW_ERR`（做了动作但恢复后仍不可用，已计 `recover_fail`） |
 
 **发送资源类失败（`BSP_BUSY`/`BSP_TIMEOUT`）不走 `err_callback`** —— 它们由返回值和逐帧结果表达，
 与 usart 一致（`err_callback` 只报硬件/总线级事件）。

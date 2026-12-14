@@ -40,6 +40,13 @@
 #define FDCAN_TX_MARKER_SLOT_MASK ((uint32_t)FDCAN_TX_MARKER_NUM - 1u)
 #define FDCAN_TX_MARKER_GEN_MASK 0x07u
 
+/* marker 槽"在途超时"阈值（us）：正常一帧在 1Mbps 总线上几百 us 内必收到 Tx Event，
+ * 这里取远大于合法在途时间的值。仅用于 marker 池满时的兜底回收（见 FDCAN_ReclaimStale）：
+ * 槽被占超过这个时间还没收口，说明事件永久丢了 / 槽泄漏了，不回收就是永久 BSP_BUSY。 */
+#ifndef FDCAN_TX_MARKER_TIMEOUT_US
+#define FDCAN_TX_MARKER_TIMEOUT_US 50000u
+#endif
+
 /* DLC 码（0~15）→ 实际字节数（与 HAL 内部 DLCtoBytes 表一致） */
 static const uint8_t s_fdcan_dlc_bytes[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 16, 20, 24, 32, 48, 64};
 
@@ -61,6 +68,13 @@ static CANInstance *s_fdcan_tx_owner[CAN_NUM_MAX][FDCAN_TX_MARKER_NUM] = {{NULL}
 // 槽位代际表：见 FDCAN_TX_MARKER_SLOT_BITS 处的说明。仅在回收（Reclaim）一个槽时 +1，
 // 用于让"回收前发出的旧帧"的迟到 Tx Event 能被识别出来并丢弃。
 static uint8_t s_fdcan_tx_gen[CAN_NUM_MAX][FDCAN_TX_MARKER_NUM] = {{0}};
+
+// 槽位占用时刻（DWT us）：仅用于 FDCAN_ReclaimStale 判断"在途太久"的兜底回收
+static uint64_t s_fdcan_tx_stamp[CAN_NUM_MAX][FDCAN_TX_MARKER_NUM];
+
+// 槽位对应的 Tx FIFO 元素号（0~31）：发送超时分支只取消本实例的帧时，需要按元素号写 TXBCR。
+// 只有 owner 非空时才有意义；入队成功后在入队临界区里记录（见 CANTransmit）。
+static uint8_t s_fdcan_tx_elem[CAN_NUM_MAX][FDCAN_TX_MARKER_NUM];
 
 // 外设启动标志：全部初始化步骤成功后才置位。HAL State 中途失败后无法据此重试，必须用独立标志兜底
 static uint8_t s_fdcan_started[CAN_NUM_MAX] = {0};
@@ -93,7 +107,7 @@ typedef struct
     uint32_t tx_busy;         /* └ 其中"资源满且不等待"（BSP_BUSY）的次数——含 marker 池被占满 */
     uint32_t tx_timeout;      /* └ 其中等 Tx FIFO 耗尽 timeout_ms（BSP_TIMEOUT）的次数 */
     uint32_t tx_isr_clamp;    /* 中断上下文里被钳成"不等待"的发送次数（见 CANTransmit 入口） */
-    uint32_t tx_abort;        /* 被 CANRecover 主动取消的在途帧数 */
+    uint32_t tx_abort;        /* 被 CANRecover / 发送超时主动取消的在途帧数 */
     uint32_t tx_abort_late;   /* 取消请求迟到、帧仍发出去的事件数（Tx Event 的 IN_SPITE_OF_ABORT） */
     uint32_t rx_ok;           /* 成功收帧次数 */
     uint32_t rx_full;         /* RxFIFO0 FULL 事件次数 */
@@ -406,6 +420,7 @@ static int8_t FDCAN_AllocMarker(uint8_t can_idx, CANInstance *instance, uint32_t
     uint8_t i;
     uint32_t primask = __get_PRIMASK();
     int8_t ret = -1;
+    uint64_t now = DWT_GetTimeUs(); /* 临界区外取时刻，进临界区后只做赋值 */
 
     /* "找到空槽 → 登记"必须原子：回收路径（Tx Event FIFO 满 / CANRecover，可能在 ISR 里）
      * 随时会把某个槽置 NULL，若在这两步之间插进来，本函数会把刚被别人认领的槽再分一次
@@ -416,6 +431,7 @@ static int8_t FDCAN_AllocMarker(uint8_t can_idx, CANInstance *instance, uint32_t
         if (s_fdcan_tx_owner[can_idx][i] == NULL)
         {
             s_fdcan_tx_owner[can_idx][i] = instance;
+            s_fdcan_tx_stamp[can_idx][i] = now; /* 供 FDCAN_ReclaimStale 判断在途是否超时 */
             *marker = FDCAN_MarkerEncode(can_idx, i);
             ret = 0;
             break;
@@ -531,6 +547,153 @@ static uint8_t FDCAN_ReclaimMarkers(uint8_t can_idx, uint8_t reclaim)
     return n;
 }
 
+/** 单个置位 bit 的序号（0~31）；无置位返回 0xFF
+ *  @note HAL_FDCAN_GetLatestTxFifoQRequestBuffer 返回的是单 bit 掩码（1<<缓冲区号），
+ *        这里只用来把掩码换算成元素号，不用编译器内建（工程按 ISO C 编译）。 */
+static uint8_t FDCAN_SingleBitIndex(uint32_t mask)
+{
+    uint8_t i;
+
+    for (i = 0; i < 32U; i++)
+    {
+        if ((mask & (1U << i)) != 0U)
+            return i;
+    }
+    return 0xFFU;
+}
+
+/**
+ * @brief 只取消/回收属于指定实例的在途帧（发送超时分支用）
+ * @param can_idx  can_e 索引
+ * @param instance 超时的那个 CANInstance
+ *
+ * @note 为什么不能 `AbortTxRequest(0xFFFFFFFF)`：Tx FIFO 同一条总线上是所有实例共享的，
+ *       整掩码会把同总线其他实例（如 CAN_2 上的底盘 comm）正在发的帧一起取消，并让它们的
+ *       发起者收到失败回调。超时是**实例级**事实，动作必须只落在该实例自己的帧上；
+ *       总线级的"全部取消 + 必要时重启外设"是 CANRecover 的职责（它要求 bus-off 或
+ *       FIFO 满且 TEC≥128 才动手）。
+ * @note 取消与回收在同一个关中断段里完成：先按槽里记录的元素号过滤 TXBRP（只取消仍 pending
+ *       的元素，避免误伤已被复用的元素），再原子摘槽并推进代际；回调在开中断后逐个发，
+ *       迟到的 Tx Event 会因代际不符被 FDCAN_TxResultHandler 丢弃。
+ * @note 只有开启 Tx Event（有 marker）才能按实例归因；没开时本函数不取消任何东西，
+ *       返回等待上层通过 CANRecover 做总线级恢复。
+ */
+static void FDCAN_AbortInstanceTx(uint8_t can_idx, CANInstance *instance, FDCAN_HandleTypeDef *hfdcan)
+{
+    uint32_t markers[FDCAN_TX_MARKER_NUM];
+    uint32_t abort_mask = 0;
+    uint8_t n = 0;
+    uint8_t i;
+    uint32_t primask = __get_PRIMASK();
+    uint32_t pending;
+
+    if (can_idx >= CAN_NUM_MAX || instance == NULL || hfdcan == NULL)
+        return;
+
+    __disable_irq();
+    pending = hfdcan->Instance->TXBRP; /* 当前仍 pending 的元素位图（只在关中断段里采样） */
+    for (i = 0; i < FDCAN_TX_MARKER_NUM; i++)
+    {
+        uint8_t elem;
+
+        if (s_fdcan_tx_owner[can_idx][i] != instance)
+            continue;
+
+        markers[n++] = FDCAN_MarkerEncode(can_idx, i);
+        s_fdcan_status[can_idx].tx_abort++;
+        elem = s_fdcan_tx_elem[can_idx][i];
+        if (elem < FDCAN_TX_MARKER_NUM && (pending & (1U << elem)) != 0U)
+            abort_mask |= (1U << elem);
+
+        s_fdcan_tx_owner[can_idx][i] = NULL;
+        s_fdcan_tx_gen[can_idx][i] = (uint8_t)((s_fdcan_tx_gen[can_idx][i] + 1u) & FDCAN_TX_MARKER_GEN_MASK);
+    }
+    if (abort_mask != 0U)
+        (void)HAL_FDCAN_AbortTxRequest(hfdcan, abort_mask);
+    if (primask == 0U)
+        __enable_irq();
+
+    for (i = 0; i < n; i++)
+    {
+        if (instance->tx_complete_callback != NULL)
+            instance->tx_complete_callback(instance, markers[i], BSP_HW_ERR);
+    }
+    if (n > 0U)
+        s_fdcan_status[can_idx].tx_owner_busy = FDCAN_OwnerBusyCount(can_idx);
+}
+
+/**
+ * @brief 原子地摘取一个"在途已超时"的 marker 槽（代际 +1）
+ * @param now         当前 DWT 时刻（us）
+ * @param max_age_us  槽被占用超过该时长视为泄漏
+ * @return 摘到的 owner；槽为空或不超时返回 NULL
+ * @note 判"超时"与摘槽必须在同一个临界区里做：否则"读到旧时间戳"与"摘槽"之间槽可能已被
+ *       别的路径收口并被新帧复用，摘到的就是新帧的槽（会误报一帧失败）。
+ */
+static CANInstance *FDCAN_TakeStaleMarker(uint8_t can_idx, uint8_t slot, uint64_t now, uint64_t max_age_us, uint32_t *marker_out)
+{
+    CANInstance *inst;
+    uint32_t primask = __get_PRIMASK();
+
+    __disable_irq();
+    inst = s_fdcan_tx_owner[can_idx][slot];
+    if (inst != NULL && (now - s_fdcan_tx_stamp[can_idx][slot]) >= max_age_us)
+    {
+        if (marker_out != NULL)
+            *marker_out = FDCAN_MarkerEncode(can_idx, slot);
+        s_fdcan_tx_owner[can_idx][slot] = NULL;
+        s_fdcan_tx_gen[can_idx][slot] = (uint8_t)((s_fdcan_tx_gen[can_idx][slot] + 1u) & FDCAN_TX_MARKER_GEN_MASK);
+    }
+    else
+    {
+        inst = NULL;
+    }
+    if (primask == 0U)
+        __enable_irq();
+
+    return inst;
+}
+
+/**
+ * @brief 回收"入队太久仍未收到 Tx Event"的 marker 槽并逐帧通知发起者（BSP_HW_ERR）
+ * @param can_idx     can_e 索引
+ * @param max_age_us  超时阈值（us），见 FDCAN_TX_MARKER_TIMEOUT_US
+ * @return 回收的槽数
+ *
+ * @note 这是 marker 池满时的**兜底**：正常路径的槽由 Tx Event 回收（FDCAN_TxResultHandler），
+ *       Tx Event 丢失由 FULL/LOST 分支整体回收（FDCAN_ReclaimMarkers）。但若槽因竞态/异常被
+ *       占住而没有事件回来，池就会永久少一个，攒满 32 个后所有发送 BSP_BUSY。这里把"占用超过
+ *       阈值"的槽当作溯源丢失放掉；迟到的 Tx Event 会因代际已推进被 FDCAN_TxResultHandler
+ *       丢弃，不会算到新占用者头上。最大代价是误报几帧失败（上层重发），换掉永久死锁。
+ * @note 只在 CANTransmit 分配失败时调用，正常运行不增加热路径开销。
+ */
+static uint8_t FDCAN_ReclaimStale(uint8_t can_idx, uint64_t max_age_us)
+{
+    uint8_t i, n = 0;
+    uint64_t now;
+
+    if (can_idx >= CAN_NUM_MAX)
+        return 0;
+
+    now = DWT_GetTimeUs();
+    for (i = 0; i < FDCAN_TX_MARKER_NUM; i++)
+    {
+        uint32_t marker = 0;
+        CANInstance *owner = FDCAN_TakeStaleMarker(can_idx, i, now, max_age_us, &marker);
+
+        if (owner == NULL)
+            continue;
+
+        n++;
+        s_fdcan_status[can_idx].marker_reclaim++;
+        if (owner->tx_complete_callback != NULL)
+            owner->tx_complete_callback(owner, marker, BSP_HW_ERR);
+    }
+    if (n > 0U)
+        s_fdcan_status[can_idx].tx_owner_busy = FDCAN_OwnerBusyCount(can_idx);
+    return n;
+}
+
 /**
  * @brief 向该 CAN 上所有注册了 err_callback 的实例广播一个错误原因
  * @note 错误是**外设级**的（同一 handle 上可以有多个实例共享同一条总线），无法归给某一个
@@ -576,6 +739,90 @@ BSP_Status_e CANRegister(CANInstance *instance)
     s_can_instance[s_can_idx++] = instance;
 
     BSPLOG(&g_can_log, LOG_LEVEL_INFO, "CAN Instance registered, idx=%d", s_can_idx - 1);
+    return BSP_OK;
+}
+
+/**
+ * @brief 启动一个 FDCAN 外设：硬过滤全通 + 启动 + 使能接收/发送/错误中断
+ * @param instance CAN 实例（can_e / map 已由 CANConfig 填充）
+ * @retval BSP_OK        已启动（s_fdcan_started 置 1）
+ * @retval BSP_PARAM_ERR CubeMX 配置不满足统一发送/接收接口（TxFifo / TxFifoQueueMode / RxFifo0）
+ * @retval BSP_HW_ERR    HAL 的 Stop / 过滤 / 中断线 / Start / 通知激活失败
+ * @note 首次配置（CANConfig）与 CANRecover 的"外设没在跑"重试共用这一份序列。
+ *       进入本函数即把 s_fdcan_started 清 0，成功才在末尾置 1，任一步失败保持 0：
+ *       这样"曾经启动过、中途失败停在 READY"不会再被误判成已启动。旧实现里 CANRecover
+ *       的 Stop/Start 失败后标志仍为 1，而再没有别的入口会重配外设，该 CAN 就永久不可用。
+ * @note 上次中途失败可能停在 BUSY（Start 成功、后续步骤失败）：先 Stop 回 READY 归一，
+ *       否则 ConfigGlobalFilter/Start 等 READY 门控的 HAL 调用会再次失败，重试永远不成功。
+ */
+static BSP_Status_e FDCAN_StartPeripheral(CANInstance *instance)
+{
+    FDCAN_HandleTypeDef *hfdcan = instance->map.handle;
+    FDCAN_InitTypeDef *init = &hfdcan->Init;
+    uint32_t active_it = 0;
+    uint32_t line0_ints = 0;
+
+    s_fdcan_started[instance->can_e] = 0;
+
+    /* HAL 的 Stop/Start 超时会把手柄置 ERROR，而之后的 Config* 都要求 READY；
+     * 只有重新 HAL_FDCAN_Init 能把它收回 READY（State==RESET 才会重跑 MspInit，
+     * 这里只是按原 hfdcan->Init 重配寄存器，不重复开时钟/引脚）。 */
+    if (hfdcan->State == HAL_FDCAN_STATE_ERROR)
+    {
+        BSP_RETURN_IF_TRUE_LOG(HAL_FDCAN_Init(hfdcan) != HAL_OK, BSP_HW_ERR,
+                               BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_Init failed on retry (can_e=%d)!", instance->can_e));
+    }
+
+    if (hfdcan->State == HAL_FDCAN_STATE_BUSY)
+    {
+        BSP_RETURN_IF_TRUE_LOG(HAL_FDCAN_Stop(hfdcan) != HAL_OK, BSP_HW_ERR,
+                               BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "FDCAN Stop failed, can't retry init (can_e=%d)!", instance->can_e));
+    }
+
+    // 发送统一接口走 Tx FIFO（AddMessageToTxFifoQ + GetTxFifoFreeLevel），需 CubeMX 配置
+    BSP_RETURN_IF_TRUE_LOG(init->TxFifoQueueElmtsNbr == 0, BSP_PARAM_ERR,
+                           BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "TxFifoQueueElmtsNbr=0! 统一接口发送走 Tx FIFO，请用 CubeMX 配置（TxFifoQueueElmtsNbr>0）"));
+    BSP_RETURN_IF_TRUE_LOG(init->TxFifoQueueMode != FDCAN_TX_FIFO_OPERATION, BSP_PARAM_ERR,
+                           BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "TxFifoQueueMode 需为 FDCAN_TX_FIFO_OPERATION（只要 Tx FIFO，不要 Tx Queue）!"));
+
+    // 硬过滤全通：全部走 FDCAN_ACCEPT_IN_RX_FIFO0（接收只保留 Rx FIFO 路径）
+    BSP_RETURN_IF_TRUE_LOG(init->RxFifo0ElmtsNbr == 0, BSP_PARAM_ERR,
+                           BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "RxFifo0ElmtsNbr=0! 接收走 Rx FIFO0，请用 CubeMX 配置（RxFifo0ElmtsNbr>0）"));
+    BSP_RETURN_IF_TRUE_LOG(
+        HAL_FDCAN_ConfigGlobalFilter(hfdcan, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE) != HAL_OK,
+        BSP_HW_ERR, BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_ConfigGlobalFilter failed!"));
+
+    // 显式配置中断线：接收/发送事件/错误状态中断源全部映射到 IT0（对应 FDCANx_IT0_IRQn）
+    // 注意：HAL_FDCAN_ConfigInterruptLines 是覆盖式调用，需将同一中断线的所有中断源合并
+    line0_ints |= FDCAN_IT_RX_FIFO0_NEW_MESSAGE;
+    // RxFIFO0 满 / 丢报文事件（HAL_FDCAN_RxFifo0Callback 内按 RxFifo0ITs 位统计）
+    line0_ints |= FDCAN_IT_RX_FIFO0_FULL | FDCAN_IT_RX_FIFO0_MESSAGE_LOST;
+    // 错误状态中断：Bus-off / Error Passive / Error Warning（HAL_FDCAN_ErrorStatusCallback 上报 + 恢复）
+    line0_ints |= FDCAN_IT_BUS_OFF | FDCAN_IT_ERROR_WARNING | FDCAN_IT_ERROR_PASSIVE;
+    // Message RAM 访问失败（IR.IRA，IRQHandler 只置 ErrorCode 无回调，在 Rx/错误回调里采样统计）
+    line0_ints |= FDCAN_IT_RAM_ACCESS_FAILURE;
+    // 发送完成溯源：Tx Event FIFO + MessageMarker（需 CubeMX 配置 TxEventsNbr>0；FULL/LOST 用于检测溯源丢失）
+    if (init->TxEventsNbr > 0)
+        line0_ints |= FDCAN_IT_TX_EVT_FIFO_NEW_DATA | FDCAN_IT_TX_EVT_FIFO_FULL | FDCAN_IT_TX_EVT_FIFO_ELT_LOST;
+    BSP_RETURN_IF_TRUE_LOG(HAL_FDCAN_ConfigInterruptLines(hfdcan, line0_ints, FDCAN_INTERRUPT_LINE0) != HAL_OK, BSP_HW_ERR,
+                           BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_ConfigInterruptLines failed!"));
+
+    // Rx FIFO0 新报文 + 满/丢失事件（满/丢失用于状态统计）
+    active_it |= FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_RX_FIFO0_FULL | FDCAN_IT_RX_FIFO0_MESSAGE_LOST;
+    // 错误状态中断：Bus-off / Error Passive / Error Warning（HAL_FDCAN_ErrorStatusCallback 上报 + 恢复）
+    active_it |= FDCAN_IT_BUS_OFF | FDCAN_IT_ERROR_WARNING | FDCAN_IT_ERROR_PASSIVE;
+    // Message RAM 访问失败（IR.IRA，IRQHandler 只置 ErrorCode 无回调，在 Rx/错误回调里采样统计）
+    active_it |= FDCAN_IT_RAM_ACCESS_FAILURE;
+    // 发送完成溯源：Tx Event FIFO + MessageMarker（需 CubeMX 配置 TxEventsNbr>0；FULL/LOST 用于检测溯源丢失）
+    if (init->TxEventsNbr > 0)
+        active_it |= FDCAN_IT_TX_EVT_FIFO_NEW_DATA | FDCAN_IT_TX_EVT_FIFO_FULL | FDCAN_IT_TX_EVT_FIFO_ELT_LOST;
+
+    BSP_RETURN_IF_TRUE_LOG(HAL_FDCAN_Start(hfdcan) != HAL_OK, BSP_HW_ERR, BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_Start failed!"));
+    BSP_RETURN_IF_TRUE_LOG(HAL_FDCAN_ActivateNotification(hfdcan, active_it, 0) != HAL_OK, BSP_HW_ERR,
+                           BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_ActivateNotification failed!"));
+
+    // 全部初始化步骤成功后才置位：任一步失败返回，标志保持 0，下次可完整重试
+    s_fdcan_started[instance->can_e] = 1;
     return BSP_OK;
 }
 
@@ -637,65 +884,12 @@ BSP_Status_e CANConfig(CANInstance *instance, const CAN_Config_s *config)
     }
 
     // 首次配置：硬过滤全通 + 启动外设 + 使能接收/发送/错误中断（全部成功后才置位 s_fdcan_started）
-    // 用独立标志而非 HAL State 判断：任一步失败返回后，重试 CANConfig 会重走完整初始化（见下 Stop 归一）
+    // 用独立标志而非 HAL State 判断：任一步失败返回后，重试 CANConfig 会重走完整初始化
     if (!s_fdcan_started[instance->can_e])
     {
-        FDCAN_InitTypeDef *init = &hfdcan->Init;
-        uint32_t active_it = 0;
-        uint32_t line0_ints = 0;
-
-        // 上次中途失败可能停在 BUSY（Start 已成功、后续步骤失败）：先停回 READY，
-        // 否则 ConfigGlobalFilter/Start 等 READY 门控的 HAL 调用会再次失败，重试永远不成功
-        if (hfdcan->State == HAL_FDCAN_STATE_BUSY)
-        {
-            BSP_RETURN_IF_TRUE_LOG(HAL_FDCAN_Stop(hfdcan) != HAL_OK, BSP_HW_ERR,
-                                   BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "FDCAN Stop failed, can't retry init (can_e=%d)!", instance->can_e));
-        }
-
-        // 发送统一接口走 Tx FIFO（AddMessageToTxFifoQ + GetTxFifoFreeLevel），需 CubeMX 配置
-        BSP_RETURN_IF_TRUE_LOG(init->TxFifoQueueElmtsNbr == 0, BSP_PARAM_ERR,
-                               BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "TxFifoQueueElmtsNbr=0! 统一接口发送走 Tx FIFO，请用 CubeMX 配置（TxFifoQueueElmtsNbr>0）"));
-        BSP_RETURN_IF_TRUE_LOG(init->TxFifoQueueMode != FDCAN_TX_FIFO_OPERATION, BSP_PARAM_ERR,
-                               BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "TxFifoQueueMode 需为 FDCAN_TX_FIFO_OPERATION（只要 Tx FIFO，不要 Tx Queue）!"));
-
-        // 硬过滤全通：全部走 FDCAN_ACCEPT_IN_RX_FIFO0（接收只保留 Rx FIFO 路径）
-        BSP_RETURN_IF_TRUE_LOG(init->RxFifo0ElmtsNbr == 0, BSP_PARAM_ERR,
-                               BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "RxFifo0ElmtsNbr=0! 接收走 Rx FIFO0，请用 CubeMX 配置（RxFifo0ElmtsNbr>0）"));
-        BSP_RETURN_IF_TRUE_LOG(
-            HAL_FDCAN_ConfigGlobalFilter(hfdcan, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_ACCEPT_IN_RX_FIFO0, FDCAN_FILTER_REMOTE, FDCAN_FILTER_REMOTE) != HAL_OK,
-            BSP_HW_ERR, BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_ConfigGlobalFilter failed!"));
-
-        // 显式配置中断线：接收/发送事件/错误状态中断源全部映射到 IT0（对应 FDCANx_IT0_IRQn）
-        // 注意：HAL_FDCAN_ConfigInterruptLines 是覆盖式调用，需将同一中断线的所有中断源合并
-        line0_ints |= FDCAN_IT_RX_FIFO0_NEW_MESSAGE;
-        // RxFIFO0 满 / 丢报文事件（HAL_FDCAN_RxFifo0Callback 内按 RxFifo0ITs 位统计）
-        line0_ints |= FDCAN_IT_RX_FIFO0_FULL | FDCAN_IT_RX_FIFO0_MESSAGE_LOST;
-        // 错误状态中断：Bus-off / Error Passive / Error Warning（HAL_FDCAN_ErrorStatusCallback 上报 + 恢复）
-        line0_ints |= FDCAN_IT_BUS_OFF | FDCAN_IT_ERROR_WARNING | FDCAN_IT_ERROR_PASSIVE;
-        // Message RAM 访问失败（IR.IRA，IRQHandler 只置 ErrorCode 无回调，在 Rx/错误回调里采样统计）
-        line0_ints |= FDCAN_IT_RAM_ACCESS_FAILURE;
-        // 发送完成溯源：Tx Event FIFO + MessageMarker（需 CubeMX 配置 TxEventsNbr>0；FULL/LOST 用于检测溯源丢失）
-        if (init->TxEventsNbr > 0)
-            line0_ints |= FDCAN_IT_TX_EVT_FIFO_NEW_DATA | FDCAN_IT_TX_EVT_FIFO_FULL | FDCAN_IT_TX_EVT_FIFO_ELT_LOST;
-        BSP_RETURN_IF_TRUE_LOG(HAL_FDCAN_ConfigInterruptLines(hfdcan, line0_ints, FDCAN_INTERRUPT_LINE0) != HAL_OK, BSP_HW_ERR,
-                               BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_ConfigInterruptLines failed!"));
-
-        // Rx FIFO0 新报文 + 满/丢失事件（满/丢失用于状态统计）
-        active_it |= FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_RX_FIFO0_FULL | FDCAN_IT_RX_FIFO0_MESSAGE_LOST;
-        // 错误状态中断：Bus-off / Error Passive / Error Warning（HAL_FDCAN_ErrorStatusCallback 上报 + 恢复）
-        active_it |= FDCAN_IT_BUS_OFF | FDCAN_IT_ERROR_WARNING | FDCAN_IT_ERROR_PASSIVE;
-        // Message RAM 访问失败（IR.IRA，IRQHandler 只置 ErrorCode 无回调，在 Rx/错误回调里采样统计）
-        active_it |= FDCAN_IT_RAM_ACCESS_FAILURE;
-        // 发送完成溯源：Tx Event FIFO + MessageMarker（需 CubeMX 配置 TxEventsNbr>0；FULL/LOST 用于检测溯源丢失）
-        if (init->TxEventsNbr > 0)
-            active_it |= FDCAN_IT_TX_EVT_FIFO_NEW_DATA | FDCAN_IT_TX_EVT_FIFO_FULL | FDCAN_IT_TX_EVT_FIFO_ELT_LOST;
-
-        BSP_RETURN_IF_TRUE_LOG(HAL_FDCAN_Start(hfdcan) != HAL_OK, BSP_HW_ERR, BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_Start failed!"));
-        BSP_RETURN_IF_TRUE_LOG(HAL_FDCAN_ActivateNotification(hfdcan, active_it, 0) != HAL_OK, BSP_HW_ERR,
-                               BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_ActivateNotification failed!"));
-
-        // 全部初始化步骤成功后才置位：任一步失败返回，标志保持 0，下次 CANConfig 可完整重试
-        s_fdcan_started[instance->can_e] = 1;
+        BSP_Status_e start_ret = FDCAN_StartPeripheral(instance);
+        if (start_ret != BSP_OK)
+            return start_ret;
     }
 
     return BSP_OK;
@@ -851,66 +1045,104 @@ BSP_Status_e CANTransmit(CANInstance *instance, const CAN_Pack_s *pack, uint32_t
         timeout_ms = 0;
     }
 
-    // Tx FIFO 空闲等待：满则轮询等待其释放（timeout_ms 上限，0 表示不等待、满即失败）。
-    // 无总线信号/对端离线时 FIFO 持续占满（帧发不出去），不能死等，超时返回失败
-    if (HAL_FDCAN_GetTxFifoFreeLevel(hfdcan) == 0)
+    // Tx FIFO 空闲等待 + 入队：**判空与入队必须原子**。
+    // HAL_FDCAN_AddMessageToTxFifoQ 内部是"读 TXFQS.PutIndex → 写 Message RAM → 写 TXBAR"，
+    // 不是可重入函数。同一条总线上可能有多个发送上下文：本工程 CAN_2 上既有任务上下文发的
+    // yaw 控制帧，也有底盘 comm 在 Tx Event 中断里续发的包（bsp_can.h 明确规定回调里不得再调
+    // CANTransmit，但那属于调用方违规，bsp 必须自己兜住）。两边若在这三步之间互相插入，会读到
+    // 同一个 PutIndex：后写者覆盖前者的元素，硬件只发一帧、只回一个 Tx Event，先写者的 marker
+    // 永不回收。攒满 32 个槽后所有发送都是 BSP_BUSY（"All 32 TX markers in flight"）。
+    // 故用关中断把"判空 → 分配 marker → 入队"包成原子段；等待循环不放进临界区
+    // （最长 timeout_ms，不能长时间挡中断）。临界区只有几 us（拷贝一帧）。
     {
-        if (timeout_ms == 0)
-        {
-            BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "TX FIFO full!");
-            return CAN_FdcanTxFail(instance, BSP_BUSY);
-        }
-        else
-        {
-            uint64_t start_time = DWT_GetTimeUs();
-            uint64_t timeout_us = (uint64_t)timeout_ms * 1000;
+        uint64_t start_time = DWT_GetTimeUs();
+        uint64_t timeout_us = (uint64_t)timeout_ms * 1000;
+        uint8_t pool_retry = 0;
+        uint32_t primask;
+        HAL_StatusTypeDef hal_ret;
 
-            while (HAL_FDCAN_GetTxFifoFreeLevel(hfdcan) == 0)
+        for (;;)
+        {
+            /* 1) 等 Tx FIFO 有空间（允许中断；满则轮询到 timeout_ms） */
+            if (HAL_FDCAN_GetTxFifoFreeLevel(hfdcan) == 0U)
             {
+                if (timeout_ms == 0)
+                {
+                    BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "TX FIFO full!");
+                    return CAN_FdcanTxFail(instance, BSP_BUSY);
+                }
                 if ((DWT_GetTimeUs() - start_time) > timeout_us)
                 {
                     // 超时说明 FIFO 被"发不出去"的帧长期占着（无 ACK 时硬件会一直在重传），
-                    // 那些帧既不会完成也不会报错。若只是返回 BSP_TIMEOUT，本次调用者还能重试，
-                    // 但那几帧的发起者永远等不到结果、该 CAN 的发送资源也被永久占死。
-                    // 故在此取消全部在途发送并逐帧通知各自的发起者（含回收 marker 槽）。
-                    BSPLOG(&g_can_log, LOG_LEVEL_WARNING, "FDCAN Tx FIFO timeout (can_e=%d, id=0x%lX), abort queued frames!", instance->can_e,
+                    // 那些帧既不会完成也不会报错。这里**只取消本实例自己的在途帧**并通知各自的
+                    // 发起者（含回收 marker 槽）：Tx FIFO 是整条总线共享的，整掩码取消会把同总线
+                    // 其他实例正在发的帧一起打掉（如 CAN_2 上的底盘 comm），而超时只是实例级事实。
+                    // 总线级恢复（全部取消 + 必要时重启外设）由 CANRecover 按 bus-off/TEC 判据做。
+                    BSPLOG(&g_can_log, LOG_LEVEL_WARNING, "FDCAN Tx FIFO timeout (can_e=%d, id=0x%lX), abort own queued frames!", instance->can_e,
                            (unsigned long)pack->id);
-                    (void)HAL_FDCAN_AbortTxRequest(hfdcan, 0xFFFFFFFFU);
                     if (use_tx_event)
-                        (void)FDCAN_ReclaimMarkers(can_idx, 0);
+                        FDCAN_AbortInstanceTx(can_idx, instance, hfdcan);
                     return CAN_FdcanTxFail(instance, BSP_TIMEOUT);
                 }
+                continue;
             }
-        }
-    }
 
-    // 发送完成溯源：分配 MessageMarker 并先登记（入队后中断可能立即触发）
-    if (use_tx_event)
-    {
-        if (FDCAN_AllocMarker(can_idx, instance, &marker) != 0)
-        {
-            // 32 个 marker 全被占 = 已入队但结果未收口的帧堆到上限（正常最多同时 32 帧在途）。
-            // 这是"资源满、可重试"，不是硬件错误；但若长期如此说明槽位没被回收
-            // （Tx Event 丢失是已知来源，见 FDCAN_ReclaimMarkers），值得看 s_fdcan_status[].tx_owner_busy。
-            BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "All %d TX markers in flight (Tx Event FIFO busy)!", FDCAN_TX_MARKER_NUM);
-            return CAN_FdcanTxFail(instance, BSP_BUSY);
-        }
-        tx_header.MessageMarker = marker;
-    }
+            /* 2) 临界区：再判一次空间 → 分配 marker → 入队（同总线的其他上下文无法插入） */
+            primask = __get_PRIMASK();
+            __disable_irq();
 
-    // 加入发送 Tx FIFO
-    if (HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &tx_header, pack->data) != HAL_OK)
-    {
-        if (use_tx_event)
-            FDCAN_FreeMarker(can_idx, marker); // 加入失败，释放 marker 槽（该帧没进硬件，不会有事件回来）
-        // HAL 在这里有三种失败：① Tx FIFO 满（TXFQS.TFQF）；② Tx 缓冲/队列区没配（TXBC.TFQS=0）；
-        // ③ 外设不在 BUSY（没 Start）。①是"资源满、可重试"，②③是配置/状态异常，语义不同。
-        // 上面第 697 行的判空与本次入队之间可能被同总线的其他上下文（ISR 里的续发钩子）抢走
-        // 最后一个元素，故不能直接按本函数的入参判 —— 再读一次空闲量来区分。
-        if (HAL_FDCAN_GetTxFifoFreeLevel(hfdcan) == 0U)
-            return CAN_FdcanTxFail(instance, BSP_BUSY);
-        BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_AddMessageToTxFifoQ failed!");
-        return CAN_FdcanTxFail(instance, BSP_HW_ERR);
+            if (HAL_FDCAN_GetTxFifoFreeLevel(hfdcan) == 0U)
+            {
+                if (primask == 0U)
+                    __enable_irq();
+                continue; /* 最后一个元素刚被同总线的另一个上下文抢走 */
+            }
+
+            if (use_tx_event && FDCAN_AllocMarker(can_idx, instance, &marker) != 0)
+            {
+                if (primask == 0U)
+                    __enable_irq();
+
+                /* marker 池满：先回收"入队太久仍未收到 Tx Event"的槽再重试一次。
+                 * 正常一帧在总线上几百 us 内必完成，这个阈值远大于合法在途时间；
+                 * 走到这里说明确实有槽泄漏（竞态 / 事件丢失），不回收就是永久 BSP_BUSY。 */
+                if (!pool_retry)
+                {
+                    pool_retry = 1;
+                    if (FDCAN_ReclaimStale(can_idx, FDCAN_TX_MARKER_TIMEOUT_US) > 0U)
+                        continue;
+                }
+                BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "All %d TX markers in flight (Tx Event FIFO busy)!", FDCAN_TX_MARKER_NUM);
+                return CAN_FdcanTxFail(instance, BSP_BUSY);
+            }
+            tx_header.MessageMarker = marker;
+
+            hal_ret = HAL_FDCAN_AddMessageToTxFifoQ(hfdcan, &tx_header, pack->data);
+            if (hal_ret != HAL_OK)
+            {
+                if (use_tx_event)
+                    FDCAN_FreeMarker(can_idx, marker); /* 加入失败，释放 marker 槽（该帧没进硬件，不会有事件回来） */
+            }
+            else if (use_tx_event)
+            {
+                /* 记录本帧落在哪个 FIFO 元素上：超时分支只取消自己的帧时按元素号写 TXBCR。
+                 * 关中断段内没有别的入队，LatestTxFifoQRequest 就是本次请求的那个元素。 */
+                s_fdcan_tx_elem[can_idx][FDCAN_MarkerSlot(marker)] = FDCAN_SingleBitIndex(HAL_FDCAN_GetLatestTxFifoQRequestBuffer(hfdcan));
+            }
+            if (primask == 0U)
+                __enable_irq();
+
+            if (hal_ret == HAL_OK)
+                break; /* 已入队 */
+
+            // HAL 在这里有三种失败：① Tx FIFO 满（TXFQS.TFQF）；② Tx 缓冲/队列区没配（TXBC.TFQS=0）；
+            // ③ 外设不在 BUSY（没 Start）。①是"资源满、可重试"，②③是配置/状态异常，语义不同。
+            // 入队前刚在临界区里确认过空闲，失败多半是外设状态问题；再读一次空闲量来区分。
+            if (HAL_FDCAN_GetTxFifoFreeLevel(hfdcan) == 0U)
+                return CAN_FdcanTxFail(instance, BSP_BUSY);
+            BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "HAL_FDCAN_AddMessageToTxFifoQ failed!");
+            return CAN_FdcanTxFail(instance, BSP_HW_ERR);
+        }
     }
 
     // 出参：发送标记（BxCAN=邮箱索引 / FDCAN=编码后的 MessageMarker）+ 剩余可发送数（顺带更新状态快照）
@@ -986,10 +1218,24 @@ BSP_Status_e CANRecover(CANInstance *instance)
     if (can_idx >= CAN_NUM_MAX)
         return BSP_PARAM_ERR;
 
-    if (!s_fdcan_started[can_idx])
+    /* 外设不在运行：首次配置没起来，或上次恢复的 Stop/Start 中途失败。s_fdcan_started 只表示
+     * "曾经完整启动过"，不代表现在还在跑（FDCAN_StartPeripheral 进入时清 0、成功才置 1）。
+     * 不在这里重新拉起的话，再没有别的入口会重配外设（CANConfig 只在初始化调一次），
+     * 该 CAN 会永久停在 READY/ERROR，所有发送都是 BSP_HW_ERR。
+     * 此时外设本来就不在跑，不涉及"取消别人在途帧"，重启是安全的；成功后直接返回 BSP_OK。 */
+    if (!s_fdcan_started[can_idx] || hfdcan->State != HAL_FDCAN_STATE_BUSY)
     {
-        BSPLOG(&g_can_log, LOG_LEVEL_WARNING, "CANRecover: can_e=%d not started, nothing to recover", can_idx);
-        return BSP_BUSY;
+        BSPLOG(&g_can_log, LOG_LEVEL_WARNING, "CANRecover: can_e=%d not running (state=%u, started=%u), restart peripheral", can_idx,
+               (unsigned)hfdcan->State, (unsigned)s_fdcan_started[can_idx]);
+        if (FDCAN_StartPeripheral(instance) != BSP_OK)
+        {
+            s_fdcan_status[can_idx].recover_fail++;
+            BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "CANRecover failed (can_e=%d): peripheral restart error", can_idx);
+            return BSP_HW_ERR;
+        }
+        s_fdcan_status[can_idx].bus_off = 0;
+        s_fdcan_status[can_idx].recover_ok++;
+        return BSP_OK;
     }
 
     // ===== 入口自证：没有"总线级"证据就什么都不做（**必须在任何动作之前**）=====
@@ -1013,8 +1259,9 @@ BSP_Status_e CANRecover(CANInstance *instance)
     //       （TxEventsNbr/TxFifoQueueElmntsNbr 都是 32），而真泄漏（Tx Event FIFO 满/丢）已经在
     //       FDCAN_TxEventFifoCallback 里就地回收（FDCAN_ReclaimMarkers(…, 1)）——拿它判只会误伤。
     // @note 为什么不在 CANTransmit 超时分支里复用本入口：那里判据是"本次发送等不到 FIFO 空间"
-    //       （实例级），动作是"放掉占着 FIFO 的帧"（总线级），是同一条原则的例外——它由"确认发送
-    //       资源已死"这一确定性事实触发，且已经有独立实现（见 CANTransmit 的超时分支）。
+    //       （实例级），而本入口的判据必须是总线级（bus-off / TEC≥128）。超时分支的动作为
+    //       "只取消/回收本实例自己的在途帧"（见 FDCAN_AbortInstanceTx），不碰同总线其他实例；
+    //       总线级的"全部取消 + 必要时重启外设"只在本入口按自证判据做。
     (void)HAL_FDCAN_GetProtocolStatus(hfdcan, &protocol_status);
     tx_free = HAL_FDCAN_GetTxFifoFreeLevel(hfdcan);
     s_fdcan_status[can_idx].tx_free = (uint8_t)tx_free;
@@ -1049,20 +1296,11 @@ BSP_Status_e CANRecover(CANInstance *instance)
     // 那样的环境下恢复后会一个中断都收不到，且现场毫无线索。
     if (s_fdcan_status[can_idx].bus_off != 0U)
     {
-        uint32_t active_it;
-        uint32_t line_it;
-
-        // 与 CANConfig 的首次配置保持一致：Tx Event 系列中断只在 TxEventsNbr>0 时才使能
-        // （TxEventsNbr=0 时没有事件可弹，使能了不起作用，但保持两处一致便于对照排查）
-        active_it = FDCAN_IT_RX_FIFO0_NEW_MESSAGE | FDCAN_IT_RX_FIFO0_FULL | FDCAN_IT_RX_FIFO0_MESSAGE_LOST | FDCAN_IT_BUS_OFF | FDCAN_IT_ERROR_WARNING |
-                    FDCAN_IT_ERROR_PASSIVE | FDCAN_IT_RAM_ACCESS_FAILURE;
-        if (hfdcan->Init.TxEventsNbr > 0)
-            active_it |= FDCAN_IT_TX_EVT_FIFO_NEW_DATA | FDCAN_IT_TX_EVT_FIFO_FULL | FDCAN_IT_TX_EVT_FIFO_ELT_LOST;
-        line_it = active_it;
-
         BSPLOG(&g_can_log, LOG_LEVEL_WARNING, "FDCAN still bus-off (can_e=%d), restart peripheral", can_idx);
-        if (HAL_FDCAN_Stop(hfdcan) != HAL_OK || HAL_FDCAN_ConfigInterruptLines(hfdcan, line_it, FDCAN_INTERRUPT_LINE0) != HAL_OK ||
-            HAL_FDCAN_Start(hfdcan) != HAL_OK || HAL_FDCAN_ActivateNotification(hfdcan, active_it, 0) != HAL_OK)
+        /* 与 CANConfig 共用同一份启动序列（Stop → 过滤/中断线 → Start → 通知激活都由它做）。
+         * 失败时 s_fdcan_started 保持 0，本次返回后下一次 CANRecover 会走上面的
+         * "not running" 分支重试；不会再出现旧实现里"标志=1 但外设停在 READY"的永久不可用。 */
+        if (FDCAN_StartPeripheral(instance) != BSP_OK)
         {
             s_fdcan_status[can_idx].recover_fail++;
             BSPLOG(&g_can_log, LOG_LEVEL_ERROR, "CANRecover failed (can_e=%d): peripheral restart error", can_idx);
