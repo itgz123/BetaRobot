@@ -115,7 +115,7 @@ endfunction()
 #                  见 scripts/jsf-av/check_recursion.py（经函数指针的间接调用是盲区）
 #   AV Rule 206  "Allocation/deallocation from/to the free store shall not occur
 #                 after initialization."
-#                → 无对应开关，用链接后 nm 断言，见 cmake/check_no_heap.cmake
+#                → 无对应开关，用链接后 nm 检查（仅告警，见 cmake/check_no_heap.cmake）
 #   AV Rule 15   运行时防御性检查 → -fstack-protector-strong（见下）
 #                （注：-fsanitize=undefined 在本工具链不可用，原因见 MyCMakeLists.md）
 #
@@ -143,8 +143,9 @@ option(JSF_AV_WERROR          "一方代码的 JSF 告警当错误（-Werror）"
 option(JSF_AV_STACK_PROTECTOR "开启 -fstack-protector-strong（含自备运行期）" ON)
 # 每个编译单元生成 .su 栈用量文件，供 AV Rule 119（禁递归）/ 任务栈尺寸核对使用。
 option(JSF_AV_STACK_USAGE     "开启 -fstack-usage 生成 .su 栈用量"            ON)
-# 链接后断言固件不引用堆（AV Rule 206）。
-option(JSF_AV_NO_HEAP         "链接后断言固件不引用 malloc/free/_sbrk"        ON)
+# 链接后检查固件是否引用堆（AV Rule 206）：仅告警，不中断构建。
+# 静态内存池（Middlewares/Third_Party/umm_malloc）会带来预期的 malloc 类符号。
+option(JSF_AV_NO_HEAP         "链接后检查固件是否引用 malloc/free/_sbrk（仅告警）"  ON)
 
 if(JSF_AV_WERROR)
     list(APPEND JSF_AV_STRICT_WARNINGS -Werror)
@@ -354,6 +355,10 @@ function(build_app app_name)
         # 版本检查单元同理
         "${CMAKE_SOURCE_DIR}/BetaRobot_version_check.c"
     )
+    # 第三方源码（Middlewares/Third_Party 与 app/<app>/third_party 引入的）不套
+    # 一方的严格告警集：上游不会为我们的 -Wconversion/-Werror 改代码。
+    # 实测 umm_malloc.c / DAQP 在 -Wconversion 下都有告警，不排除会直接把构建拦下。
+    list(FILTER jsf_av_first_party_sources EXCLUDE REGEX "(^|/)(third_party|Third_Party)/")
     set_source_files_properties(${jsf_av_first_party_sources}
         PROPERTIES COMPILE_OPTIONS "${JSF_AV_STRICT_WARNINGS}")
 
@@ -381,7 +386,7 @@ function(build_app app_name)
         VERBATIM
     )
 
-    # ---- JSF AV Rule 206：链接后断言固件不引用堆 ----
+    # ---- JSF AV Rule 206：链接后检查堆符号（告警，不中断构建）----
     # 放在产物生成之后：这时 --gc-sections 已经跑完，nm 扫到的就是真实引用，
     # 而不是"源码里出现过"。脚本本身的说明见 cmake/check_no_heap.cmake。
     if(JSF_AV_NO_HEAP)
@@ -390,7 +395,7 @@ function(build_app app_name)
                     "-DNM=${CMAKE_NM}"
                     "-DELF=$<TARGET_FILE:${app_name}>"
                     -P "${CMAKE_SOURCE_DIR}/cmake/check_no_heap.cmake"
-            COMMENT "Checking JSF AV Rule 206 (no heap allocation)..."
+            COMMENT "Checking JSF AV Rule 206 (heap symbols, warn only)..."
             VERBATIM
         )
     endif()

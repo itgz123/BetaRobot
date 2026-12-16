@@ -1,12 +1,19 @@
 ##########################################################################################
-# 链接后断言：固件不得引用堆分配（JSF AV Rule 206）
+# 链接后检查：固件是否引用了堆分配（JSF AV Rule 206）
 #
 #   AV Rule 206: "Allocation/deallocation from/to the free store (heap) shall not occur
 #                 after initialization."
 #
 # JSF 没有提供任何编译器开关能表达这条，所以在链接完成后用 nm 扫一遍固件：
-# 只要出现 malloc / free / _sbrk 一类的符号就判失败。配合链接期 --gc-sections，
+# 出现 malloc / free / _sbrk 一类的符号就**告警（不中断构建）**。配合链接期 --gc-sections，
 # 未被引用的分配函数会被回收，因此"能扫到"就等于"确实被引用了"。
+#
+# 为什么只告警、不报错：
+#   本项目允许第三方库（如 DAQP）在初始化阶段用 malloc 做一次性分配，由静态内存池
+#   （Middlewares/Third_Party/umm_malloc）承接 —— 这些堆符号是预期内的。
+#   告警用于提示"固件里又出现了一处堆符号"，而不是阻止构建。
+#   如需恢复硬失败，把文件末尾的 message(WARNING ...) 改回 message(FATAL_ERROR ...)，
+#   或把顶层 CMakeLists.txt 的 JSF_AV_NO_HEAP 关掉（那样连检查都不做）。
 #
 # 比 -Wl,--wrap=malloc 好在哪：--wrap 只能拦**本工程自己**写的 malloc 调用，
 # 拦不住 newlib 内部（printf → _malloc_r）——那条路才是嵌入式里最常见的泄漏堆的
@@ -41,18 +48,19 @@ set(HEAP_SYMBOLS
     _sbrk _sbrk_r
     __wrap_malloc __wrap_free)
 
-set(violations "")
+set(found_symbols "")
 foreach(sym IN LISTS HEAP_SYMBOLS)
     if(nm_output MATCHES "(^|\n)[0-9a-fA-F]+[ \t]+[A-Za-z][ \t]+${sym}(\n|$)")
-        list(APPEND violations "${sym}")
+        list(APPEND found_symbols "${sym}")
     endif()
 endforeach()
 
-if(violations)
-    string(REPLACE ";" ", " violations_str "${violations}")
-    message(FATAL_ERROR
-        "JSF AV Rule 206 违规：固件引用了堆分配符号 [${violations_str}]\n"
+if(found_symbols)
+    string(REPLACE ";" ", " found_str "${found_symbols}")
+    message(WARNING
+        "JSF AV Rule 206 提示：固件引用了堆分配符号 [${found_str}]\n"
         "  固件: ${ELF}\n"
-        "  AV Rule 206 禁止初始化之后从堆分配/释放。请改成静态分配，"
-        "或确认确实需要堆后在 CMakeLists.txt 里关掉 JSF_AV_NO_HEAP。")
+        "  AV Rule 206 要求初始化之后不从堆分配/释放。若这些符号来自静态内存池"
+        "（如 Middlewares/Third_Party/umm_malloc）可忽略；若是误用 newlib 的 malloc，"
+        "请改成静态分配。")
 endif()

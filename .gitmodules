@@ -16,3 +16,6 @@
 [submodule "Middlewares/Third_Party/nnom"]
 	path = Middlewares/Third_Party/nnom
 	url = git@github.com:majianjia/nnom.git
+[submodule "Middlewares/Third_Party/umm_malloc"]
+	path = Middlewares/Third_Party/umm_malloc
+	url = https://github.com/rhempel/umm_malloc.git
