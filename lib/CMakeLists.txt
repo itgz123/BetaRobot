@@ -5,6 +5,7 @@ set(MODULE_SOURCES
     lib_axis_lite/lib_axis_mit_lite.c
     lib_axis_lite/lib_axis_pid_lite.c
     lib_chassis/lib_chassis.c
+    lib_chassis_eskf/lib_chassis_eskf.c
     lib_chassis/chassis_all_rudder/lib_chassis_all_rudder.c
     lib_chassis/chassis_half_rudder/lib_chassis_half_rudder.c
     lib_chassis/chassis_mecanum_o/lib_chassis_mecanum_o.c
@@ -44,6 +45,7 @@ set(MODULE_INCLUDE_DIRS
     .
     lib_axis_lite
     lib_chassis
+    lib_chassis_eskf
     lib_chassis/chassis_all_rudder
     lib_chassis/chassis_half_rudder
     lib_chassis/chassis_mecanum_o

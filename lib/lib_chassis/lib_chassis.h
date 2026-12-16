@@ -203,6 +203,18 @@ typedef struct
 int8_t LibChassisInit(LibChassisInstance_s *inst, const LibChassisConfig_s *cfg);
 
 /**
+ * @brief 只组装当前舵角下的 J 行，不求 (JᵀJ)⁻¹
+ * @param inst 实例指针
+ * @param st   反馈状态（无舵轮时可 NULL）；舵轮使用 st->steer_angle
+ * @retval 0  成功
+ * @retval -1 有舵轮但 st == NULL
+ * @note 结果写入 inst 的 jacobian / row_wheel / row_lateral / row_num；不改 valid，
+ *       也不检查退化。供观测器、诊断或其他需要 J 行但不想走正解/力分配的消费者使用。
+ * @note 行序与 LibChassisForward 完全一致：逐轮先驱动行，舵轮再追加侧向行。
+ */
+int8_t LibChassisBuildRows(LibChassisInstance_s *inst, const LibChassisState_s *st);
+
+/**
  * @brief 逆解（位控）：底盘速度 → 各轮 {期望轮向, 目标轮速大小}
  * @param inst  实例指针（const：本函数不改实例）
  * @param twist 底盘速度 ξ = (vx [m/s], vy [m/s], w [rad/s])

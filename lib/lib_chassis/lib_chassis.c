@@ -101,6 +101,13 @@ static int8_t BuildRows(LibChassisInstance_s *inst, const LibChassisState_s *st)
     return 0;
 }
 
+int8_t LibChassisBuildRows(LibChassisInstance_s *inst, const LibChassisState_s *st)
+{
+    if (inst == NULL)
+        return -1;
+    return BuildRows(inst, st);
+}
+
 /**
  * @brief 组装 J 并求 (JᵀJ)⁻¹，结果留在 inst 内（正解/力分配共用）
  * @retval 0  成功（inst->valid = 1）
