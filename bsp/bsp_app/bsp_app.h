@@ -54,6 +54,14 @@ void APP_TaskDelayReport(const char *name, uint64_t dt_us);
  *              周期任务框架
  *============================================*/
 
+/* 任务耗时上报 hook：默认空实现。
+ * 需要在 app 里采集每个任务上一拍执行耗时时，在包含本头文件之前定义
+ * BSP_APP_TASK_EXEC_HOOK(name_, exec_us_)，例如把 name_/exec_us_ 写入自己的表。
+ * 默认空实现不影响未使用该功能的 app（如云台）。 */
+#ifndef BSP_APP_TASK_EXEC_HOOK
+#define BSP_APP_TASK_EXEC_HOOK(name_, exec_us_) ((void)0)
+#endif
+
 /**
  * @brief 周期任务框架（函数形宏）：生成 FreeRTOS 任务函数体
  * @param name_    任务名标识符：用于生成函数名 Start<name_>Task，并作为日志中的任务名
@@ -65,6 +73,8 @@ void APP_TaskDelayReport(const char *name, uint64_t dt_us);
  *       2. 每次唤醒取 DWT 时间戳 now，算与上次唤醒的间隔 dt（ms，float）+ 当前时间戳（ms）；
  *       3. 把 dt / time_stamp 作为入参交给 run_，任务内可直接复用，不必各自再取时间；
  *       4. DWT 测本周期的执行耗时，超过周期即判为任务超时，走 APP_TaskDelayReport（日志 + 计数）。
+ *          若 app 在包含本头文件前定义了 BSP_APP_TASK_EXEC_HOOK(name_, exec_us_)，
+ *          每次执行后还会调用该 hook，用于把每任务耗时送到 VOFA/监控。
  *
  * @note dt / time_stamp 的语义：dt 是「本次唤醒时刻 - 上次唤醒时刻」的差分（ms），
  *       time_stamp 是本次唤醒时刻（自 DWT_Init 起的 ms）。首拍 dt 为从任务启动到首次唤醒
@@ -94,6 +104,7 @@ void APP_TaskDelayReport(const char *name, uint64_t dt_us);
             run_((float)(now - last) * 0.001f, now / 1000ULL); /* dt(ms) + 时间戳(ms) */                                                                       \
             last = now;                                                                                                                                        \
             exec_us = DWT_GetTimeUs() - start;                                                                                                                 \
+            BSP_APP_TASK_EXEC_HOOK(name_, exec_us);                                                                                                            \
             if (exec_us > 1000UL * (freq_ms_))                                                                                                                 \
             {                                                                                                                                                  \
                 APP_TaskDelayReport(#name_, exec_us);                                                                                                          \

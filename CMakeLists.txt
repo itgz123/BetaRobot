@@ -361,6 +361,8 @@ function(build_app app_name)
     list(FILTER jsf_av_first_party_sources EXCLUDE REGEX "(^|/)(third_party|Third_Party)/")
     set_source_files_properties(${jsf_av_first_party_sources}
         PROPERTIES COMPILE_OPTIONS "${JSF_AV_STRICT_WARNINGS}")
+    set_property(SOURCE "${CMAKE_SOURCE_DIR}/lib/lib_ipm/lib_ipm.c" APPEND PROPERTY
+        COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2;-fno-math-errno>")
 
     target_link_options(${app_name} PRIVATE
         ${MCU_FLAGS}
