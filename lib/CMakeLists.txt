@@ -2,8 +2,10 @@
 # 卡尔曼族统一挂在 lib_kf/ 下：lib_kf_core.h 是共用的代数内核；
 # 当前固件只使用 lib_ekf / lib_eskf，lib_lkf 保留为 PC 算法库、不参与本构建。
 set(MODULE_SOURCES
+    lib_arbiter/lib_arbiter.c
     lib_axis_lite/lib_axis_mit_lite.c
     lib_axis_lite/lib_axis_pid_lite.c
+    lib_behavior/lib_behavior.c
     lib_chassis/lib_chassis.c
     lib_chassis_eskf/lib_chassis_eskf.c
     lib_ipm/lib_ipm.c
@@ -13,14 +15,19 @@ set(MODULE_SOURCES
     lib_chassis/chassis_mecanum_x/lib_chassis_mecanum_x.c
     lib_chassis/chassis_omni_t/lib_chassis_omni_t.c
     lib_chassis/chassis_omni_x/lib_chassis_omni_x.c
+    lib_constraint/lib_constraint.c
     lib_crc/lib_crc.c
     lib_crc/lib_crc_tables.c
+    lib_fault/lib_fault.c
     lib_format/lib_format.c
     lib_fsm_state/lib_fsm_state.c
     lib_fsm_table/lib_fsm_table.c
     lib_hamming/lib_hamming.c
     lib_hamming/lib_hamming_ext.c
     lib_imu_preproc/lib_imu_preproc.c
+    lib_input/lib_input.c
+    lib_input_map/lib_input_map.c
+    lib_interlock/lib_interlock.c
     lib_kf/lib_ekf/lib_ekf.c
     lib_kf/lib_eskf/lib_eskf.c
     lib_mahony/lib_mahony.c
@@ -37,7 +44,11 @@ set(MODULE_SOURCES
     lib_music_simple/music_custom/music_custom.c
     lib_music_simple/twinkle_star/twinkle_star.c
     lib_pid/lib_pid.c
+    lib_planner/lib_planner.c
+    lib_rearm/lib_rearm.c
     lib_rls/lib_rls.c
+    lib_sequence/lib_sequence.c
+    lib_signal/lib_signal.c
     lib_traj/lib_traj.c
     lib_traj/lib_traj_jerk/lib_traj_jerk.c
 )
@@ -45,7 +56,9 @@ set(MODULE_SOURCES
 # lib 层头文件路径
 set(MODULE_INCLUDE_DIRS
     .
+    lib_arbiter
     lib_axis_lite
+    lib_behavior
     lib_chassis
     lib_chassis_eskf
     lib_ipm
@@ -55,13 +68,18 @@ set(MODULE_INCLUDE_DIRS
     lib_chassis/chassis_mecanum_x
     lib_chassis/chassis_omni_t
     lib_chassis/chassis_omni_x
+    lib_constraint
     lib_crc
     lib_dh_matrix
+    lib_fault
     lib_format
     lib_fsm_state
     lib_fsm_table
     lib_hamming
     lib_imu_preproc
+    lib_input
+    lib_input_map
+    lib_interlock
     lib_kf
     lib_kf/lib_ekf
     lib_kf/lib_eskf
@@ -76,7 +94,11 @@ set(MODULE_INCLUDE_DIRS
     lib_music_simple/see_you_again/see_you_again_guitar
     lib_music_simple/twinkle_star
     lib_pid
+    lib_planner
+    lib_rearm
     lib_rls
+    lib_sequence
+    lib_signal
     lib_traj
     lib_traj/lib_traj_jerk
 )

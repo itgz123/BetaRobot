@@ -22,68 +22,17 @@
 #ifndef __DRV_PLANNER_H
 #define __DRV_PLANNER_H
 
-#include <stdint.h>
+#include "lib_planner.h"
 
-/*============================================
- *              位置模式枚举
- *（与 lib_motor.h 的 LibMotorPositionMode_e 对应）
- *============================================*/
-typedef enum : uint8_t
-{
-    PLANNER_POS_LIMITED = 0,    // 限幅模式：位置限幅到 [pos_limit_min, pos_limit_max]
-    PLANNER_POS_WRAP = 1,       // 环绕模式：位置归一化到 [pos_limit_min, pos_limit_max)
-    PLANNER_POS_CONTINUOUS = 2, // 连续模式：不限幅
-} PlannerPositionMode_e;
+typedef uint8_t PlannerPositionMode_e;
+typedef LibPlannerConfig_s Planner_Init_Config_s;
+typedef LibPlannerInput_s PlannerInput_s;
+typedef LibPlannerOutput_s PlannerOutput_s;
+typedef LibPlannerInstance_s PlannerInstance;
 
-/*============================================
- *              初始化配置
- *============================================*/
-typedef struct
-{
-    PlannerPositionMode_e position_mode; // 位置模式
-    float pos_limit_min;                 // 位置下限 (rad)，LIMITED: 限幅下限, WRAP: 归一化下限
-    float pos_limit_max;                 // 位置上限 (rad)，LIMITED: 限幅上限, WRAP: 归一化上限
-    float max_speed;                     // 最大速度 (rad/s)
-    float max_acc;                       // 最大加速度 (rad/s²)
-    float acc_error_gain;                // 速度误差 → 加速度前馈的增益 (1/s)，<=0 用默认值
-                                         // （旧实现等效为 1/dt = 500 1/s，实测会把测速噪声放大成自激）
-} Planner_Init_Config_s;
-
-/*============================================
- *              计算输入（反馈 + 目标）
- *============================================*/
-typedef struct
-{
-    float current_position;     // 当前位置 (rad)；仅用于播种累加器（seed=1 或首次调用），不参与外推
-    float current_speed;        // 当前速度 (rad/s)
-    float current_acceleration; // 当前加速度 (rad/s²)，无加速度反馈时填 0
-    float target_cmd;           // 目标指令 (-1~1)，如 dbus 摇杆通道值；内部按 max_speed 缩放为设定速度
-    uint8_t seed;               // 播种标志：1 = 本拍用 current_position 重置内部位置累加器
-                                //   （失能期间每拍置 1；视觉交还通道源的首拍置 1）。
-                                //   ⚠ 每个调用点都必须显式赋值，否则读到未初始化值会引起随机播种。
-} PlannerInput_s;
-
-/*============================================
- *              计算输出（设定值）
- *============================================*/
-typedef struct
-{
-    float position;     // 设定位置 (rad)
-    float speed;        // 设定速度 (rad/s)
-    float acceleration; // 设定加速度 (rad/s²)
-} PlannerOutput_s;
-
-/*============================================
- *              实例结构体
- *============================================*/
-typedef struct
-{
-    Planner_Init_Config_s cfg; // 配置（初始化写入，运行期只读）
-    uint64_t last_time_us;     // 上次计算时间戳 (us)
-    uint8_t init_flag;         // 时间戳初始化标志，0=未初始化（只管 dt，与位置累加器无关）
-    float ref_position;        // 位置设定累加器（开环积分结果，内部状态）
-    uint8_t position_valid;    // 累加器有效标志，0=尚未播种（首次 Calculate 强制用反馈播种）
-} PlannerInstance;
+#define PLANNER_POS_LIMITED LIB_PLANNER_POS_LIMITED
+#define PLANNER_POS_WRAP LIB_PLANNER_POS_WRAP
+#define PLANNER_POS_CONTINUOUS LIB_PLANNER_POS_CONTINUOUS
 
 /*============================================
  *              外部接口声明
@@ -109,7 +58,7 @@ int8_t PlannerInit(PlannerInstance *inst, const Planner_Init_Config_s *cfg);
  *       会被清零（避免执行层持续顶着机械限位）；速度符号一反转立即恢复正常输出。
  *       不读 current_position 做外推；仅当 in->seed=1 或 position_valid=0（首次调用）时，
  *       用 current_position 重置累加器。
- * @note 相邻两次调用间隔超过 PLANNER_DT_MAX_S（50ms，见 drv_planner.c）时，本次积分按该值
+ * @note 相邻两次调用间隔超过 PLANNER_DT_MAX_S（50ms，见 lib_planner.c）时，本次积分按该值
  *       截断，避免任务被拖长导致目标跳变。
  */
 void PlannerCalculate(PlannerInstance *inst, const PlannerInput_s *in, PlannerOutput_s *out);
