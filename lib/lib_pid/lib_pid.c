@@ -31,7 +31,6 @@
 static void f_Trapezoid_Intergral(PIDInstance *pid);
 static void f_Changing_Integration_Rate(PIDInstance *pid);
 static void f_Integral_Limit(PIDInstance *pid);
-static void f_Proportional_On_Measurement(PIDInstance *pid);
 static void f_Derivative_On_Measurement(PIDInstance *pid);
 static void f_Derivative_On_Error(PIDInstance *pid);
 static void f_Derivative_Filter(PIDInstance *pid);
@@ -134,26 +133,6 @@ static void f_Derivative_On_Measurement(PIDInstance *pid)
     else
     {
         pid->d_out = 0;
-    }
-}
-
-/**
- * @brief 比例先行
- *        仅对测量值比例计算，避免设定值突变引起的比例冲击
- *        Pout = Kp * (Last_Measure - Measure) / dt
- *
- * @note 与微分先行类似，但应用于比例项
- *       适用于设定值频繁突变的场景
- */
-static void f_Proportional_On_Measurement(PIDInstance *pid)
-{
-    if (pid->dt > 0.0001f)
-    {
-        pid->p_out = pid->kp * (pid->last_measure - pid->measure) / pid->dt;
-    }
-    else
-    {
-        pid->p_out = 0;
     }
 }
 
@@ -312,7 +291,7 @@ float LibPIDCalculate(PIDInstance *instance, float setpoint, float measure, floa
     // 4. 比例项
     if (instance->config_mask & PID_ENABLE_PROPORTIONAL_ON_MEAS)
     {
-        f_Proportional_On_Measurement(instance);
+        instance->p_out = -instance->kp * measure;
     }
     else
     {

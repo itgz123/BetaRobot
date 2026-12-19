@@ -132,7 +132,7 @@ typedef struct PIDInstance
 
     /*------------- 状态变量 -------------*/
     float measure;      // 当前测量值
-    float last_measure; // 上次测量值 (用于微分先行/比例先行)
+    float last_measure; // 上次测量值 (用于微分先行)
     float error;        // 当前误差
     float last_error;   // 上次误差
 
@@ -191,8 +191,8 @@ void LibPIDReset(PIDInstance *instance);
  *       - PID_ENABLE_TRAPEZOID_INTEGRAL → 梯形积分
  *       - PID_ENABLE_CHANGING_INTEGRATION → 变速积分
  *       - PID_ENABLE_INTEGRAL_LIMIT → 积分限幅
- *       - PID_ENABLE_PROPORTIONAL_ON_MEAS → 比例先行
- *       - PID_ENABLE_DERIVATIVE_ON_MEAS → 微分先行
+ *       - PID_ENABLE_PROPORTIONAL_ON_MEAS → 比例先行，P = -Kp * measure，与 dt 无关
+ *       - PID_ENABLE_DERIVATIVE_ON_MEAS → 微分先行，与比例先行同时启用即为 I-PD，只有积分项跟踪设定值
  *       - PID_ENABLE_DERIVATIVE_FILTER → 微分滤波
  *       - PID_ENABLE_OUTPUT_FILTER → 输出滤波
  *       - PID_ENABLE_OUTPUT_LIMIT → 输出限幅

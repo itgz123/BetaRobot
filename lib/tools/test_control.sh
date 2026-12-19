@@ -3,15 +3,20 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior planner axis_pid_lite)
+modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior planner pid axis_pid_lite)
 if (($#)); then modules=("$@"); fi
 for module in "${modules[@]}"; do
     name="lib_$module"
-    if [[ $module == axis_pid_lite ]]; then
-        printf '#define LIB_PID_USED\n#define LIB_AXIS_PID_LITE_USED\n' > "$work/app_cfg.h"
-        printf '#include <stdint.h>\nuint64_t DWT_GetTimeUs(void);\n' > "$work/bsp_dwt.h"
+    if [[ $module == pid || $module == axis_pid_lite ]]; then
+        printf '#define LIB_PID_USED\n' > "$work/app_cfg.h"
+        sources=(lib_pid/tools/test_pid.c)
+        if [[ $module == axis_pid_lite ]]; then
+            printf '#define LIB_AXIS_PID_LITE_USED\n' >> "$work/app_cfg.h"
+            printf '#include <stdint.h>\nuint64_t DWT_GetTimeUs(void);\n' > "$work/bsp_dwt.h"
+            sources=(lib_axis_lite/lib_axis_pid_lite.c lib_axis_lite/tools/test_axis_pid_lite.c)
+        fi
         "${CC:-gcc}" -std=c23 -O2 -Wall -Wextra -Wshadow -Wconversion -Werror -I"$work" -Ilib_axis_lite -Ilib_pid -Ilib_math -I../drv/drv_vofa \
-            lib_pid/lib_pid.c lib_axis_lite/lib_axis_pid_lite.c lib_axis_lite/tools/test_axis_pid_lite.c -lm -o "$work/$module"
+            lib_pid/lib_pid.c "${sources[@]}" -lm -o "$work/$module"
         "$work/$module"
         printf '%s OK\n' "$name"
         continue
