@@ -5,7 +5,7 @@
  * @date 2026-08-22
  *
  * @note 输入目标指令（-1~1，如 dbus 遥控器摇杆通道值），内部按 max_speed 缩放为目标速度，
- *       输出设定位置/设定速度/设定加速度，供 AxisMitLiteCalculate 等控制器使用。
+ *       输出设定位置/设定速度/设定加速度，供 AxisPidLiteCalculate 等控制器使用。
  * @note 位置模式与电机驱动 MotorPositionMode_e 对应（限幅/环绕/连续），
  *       位置限幅、最大速度、最大加速度在初始化时写入。
  * @note 加速度设定 = 当前加速度 + acc_error_gain*(设定速度 - 当前速度)，并限幅到 ±max_acc；

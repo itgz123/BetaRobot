@@ -1,5 +1,6 @@
 #include "lib_planner.h"
 #include "lib_math_angle.h"
+#include "lib_math_scalar.h"
 #include <stddef.h>
 
 /* 积分保护：相邻两次调用间隔超过该值时按该值积分，避免位置跳变 */
@@ -20,10 +21,10 @@ bool LibPlannerInit(LibPlannerInstance_s *inst, const LibPlannerConfig_s *cfg)
     {
         return false;
     }
-    if (cfg == NULL || cfg->position_mode > LIB_PLANNER_POS_CONTINUOUS || !isfinite(cfg->max_speed) || cfg->max_speed < 0.0f || !isfinite(cfg->max_acc) ||
-        cfg->max_acc < 0.0f || !isfinite(cfg->acc_error_gain) ||
+    if (cfg == NULL || cfg->position_mode > LIB_PLANNER_POS_CONTINUOUS || !Lib_Math_IsFinite(cfg->max_speed) || cfg->max_speed < 0.0f ||
+        !Lib_Math_IsFinite(cfg->max_acc) || cfg->max_acc < 0.0f || !Lib_Math_IsFinite(cfg->acc_error_gain) ||
         (cfg->position_mode != LIB_PLANNER_POS_CONTINUOUS &&
-         (!(cfg->pos_limit_min < cfg->pos_limit_max) || !isfinite(cfg->pos_limit_max - cfg->pos_limit_min))))
+         (!(cfg->pos_limit_min < cfg->pos_limit_max) || !Lib_Math_IsFinite(cfg->pos_limit_max - cfg->pos_limit_min))))
     {
         *inst = (LibPlannerInstance_s){0};
         return false;
@@ -39,8 +40,8 @@ bool LibPlannerUpdate(LibPlannerInstance_s *inst, const LibPlannerInput_s *in, u
         return false;
     }
     *out = (LibPlannerOutput_s){0};
-    if (inst == NULL || !inst->init_flag || in == NULL || !isfinite(in->current_position) || !isfinite(in->current_speed) ||
-        !isfinite(in->current_acceleration) || !isfinite(in->target_cmd))
+    if (inst == NULL || !inst->init_flag || in == NULL || !Lib_Math_IsFinite(in->current_position) || !Lib_Math_IsFinite(in->current_speed) ||
+        !Lib_Math_IsFinite(in->current_acceleration) || !Lib_Math_IsFinite(in->target_cmd))
     {
         if (inst != NULL)
         {
@@ -111,7 +112,7 @@ bool LibPlannerUpdate(LibPlannerInstance_s *inst, const LibPlannerInput_s *in, u
     }
     // 写回累加器：LIMITED 防积分饱和（顶到限位继续推不积累"欠账"，反向立即响应），
     // WRAP 防多圈发散/精度丢失（累加器恒在 [min, max) 内）
-    if (!isfinite(ref_pos) || !isfinite(ref_speed) || !isfinite(ref_acc))
+    if (!Lib_Math_IsFinite(ref_pos) || !Lib_Math_IsFinite(ref_speed) || !Lib_Math_IsFinite(ref_acc))
     {
         inst->position_valid = 0u;
         return false;

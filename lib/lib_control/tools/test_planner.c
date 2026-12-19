@@ -1,6 +1,6 @@
 #include "lib_planner.h"
 #include <assert.h>
-#include <math.h>
+#include "lib_math_scalar.h"
 
 int main(void)
 {
@@ -12,7 +12,7 @@ int main(void)
     assert(LibPlannerUpdate(&planner, &input, 0, &output) && output.position == input.current_position && output.acceleration == 5);
     assert(LibPlannerUpdate(&planner, &input, 50000, &output) && output.position == 1 && output.speed == 0 && output.acceleration == 0);
     input.target_cmd = -1;
-    assert(LibPlannerUpdate(&planner, &input, 500000, &output) && fabsf(output.position - 0.9f) < 1e-6f);
+    assert(LibPlannerUpdate(&planner, &input, 500000, &output) && Lib_Math_Fabs(output.position - 0.9f) < 1e-6f);
     input.current_position = 1;
     cfg.position_mode = LIB_PLANNER_POS_WRAP;
     assert(LibPlannerInit(&planner, &cfg));

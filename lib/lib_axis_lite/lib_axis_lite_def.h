@@ -159,7 +159,4 @@ typedef struct
     float acceleration; // 外部加速度设定 (rad/s²)
 } AxisLiteRef_s;
 
-/* 旧名兼容：lib_axis_mit_lite 及已有 app 代码仍使用 AxisMitLiteRef_s */
-typedef AxisLiteRef_s AxisMitLiteRef_s;
-
 #endif // !LIB_AXIS_LITE_DEF_H

@@ -1,5 +1,5 @@
 #include "lib_input.h"
-#include <math.h>
+#include "lib_math_scalar.h"
 
 #ifndef LIB_INPUT_STANDALONE
 #include "app_cfg.h"
@@ -13,22 +13,22 @@ bool LibInputAxisUpdate(const LibInputAxisConfig_s *cfg, float raw, float *outpu
         return false;
     }
     *output = 0.0f;
-    if (cfg == NULL || !isfinite(raw) || !isfinite(cfg->minimum) || !isfinite(cfg->center) || !isfinite(cfg->maximum) ||
+    if (cfg == NULL || !Lib_Math_IsFinite(raw) || !Lib_Math_IsFinite(cfg->minimum) || !Lib_Math_IsFinite(cfg->center) || !Lib_Math_IsFinite(cfg->maximum) ||
         !(cfg->minimum < cfg->center && cfg->center < cfg->maximum) || !(cfg->deadzone >= 0.0f && cfg->deadzone < 1.0f) ||
-        !(cfg->expo >= 0.0f && cfg->expo <= 1.0f) || !isfinite(cfg->scale))
+        !(cfg->expo >= 0.0f && cfg->expo <= 1.0f) || !Lib_Math_IsFinite(cfg->scale))
     {
         return false;
     }
     const float span = raw < cfg->center ? cfg->center - cfg->minimum : cfg->maximum - cfg->center;
-    if (!isfinite(span))
+    if (!Lib_Math_IsFinite(span))
     {
         return false;
     }
-    const float bounded = fminf(cfg->maximum, fmaxf(cfg->minimum, raw));
+    const float bounded = Lib_Math_Clamp(raw, cfg->minimum, cfg->maximum);
     const float normalized = (bounded - cfg->center) / span;
-    const float magnitude = fmaxf(0.0f, fabsf(normalized) - cfg->deadzone) / (1.0f - cfg->deadzone);
+    const float magnitude = MAX(0.0f, Lib_Math_Fabs(normalized) - cfg->deadzone) / (1.0f - cfg->deadzone);
     const float curved = magnitude * (1.0f + cfg->expo * (magnitude * magnitude - 1.0f));
-    *output = copysignf(curved, normalized) * (cfg->reverse ? -cfg->scale : cfg->scale);
+    *output = Lib_Math_CopySign(curved, normalized) * (cfg->reverse ? -cfg->scale : cfg->scale);
     return true;
 }
 
@@ -39,14 +39,14 @@ bool LibInputSwitchInit(LibInputSwitchInstance_s *inst, const LibInputSwitchConf
         return false;
     }
     *inst = (LibInputSwitchInstance_s){0};
-    if (cfg == NULL || cfg->thresholds == NULL || cfg->threshold_count == 0u || !isfinite(cfg->hysteresis) || cfg->hysteresis < 0.0f)
+    if (cfg == NULL || cfg->thresholds == NULL || cfg->threshold_count == 0u || !Lib_Math_IsFinite(cfg->hysteresis) || cfg->hysteresis < 0.0f)
     {
         return false;
     }
     for (size_t index = 0; index < cfg->threshold_count; ++index)
     {
         const float threshold = cfg->thresholds[index];
-        if (!isfinite(threshold + cfg->hysteresis) || !isfinite(threshold - cfg->hysteresis) ||
+        if (!Lib_Math_IsFinite(threshold + cfg->hysteresis) || !Lib_Math_IsFinite(threshold - cfg->hysteresis) ||
             (index > 0u && threshold - cfg->hysteresis <= cfg->thresholds[index - 1u] + cfg->hysteresis))
         {
             return false;
@@ -63,7 +63,7 @@ bool LibInputSwitchUpdate(LibInputSwitchInstance_s *inst, float raw)
         return false;
     }
     inst->changed = false;
-    if (!isfinite(raw))
+    if (!Lib_Math_IsFinite(raw))
     {
         inst->valid = false;
         return false;

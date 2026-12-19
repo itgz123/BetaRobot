@@ -27,6 +27,7 @@
 
 /* 包含顺序：叶依赖优先，上层依赖在后 */
 #include "lib_math_const.h"     /* 数学常量、宏、通用内联函数 */
+#include "lib_math_scalar.h"
 #include "lib_math_int64.h"     /* 64 位整数乘除（高半乘法/魔数除法） */
 #include "lib_math_types.h"     /* 类型定义 */
 #include "lib_math_trig_lut.h"  /* 自研查表三角函数（先于 trig.h，供其分发） */

@@ -1,6 +1,6 @@
 /**
  * @file lib_axis_pid_lite.c
- * @brief 轻量级单轴关节控制驱动模块实现（位置 + 速度串级双 PID）
+ * @brief 轻量级单轴关节控制驱动模块实现（位置 + 速度串级或并联双 PID）
  * @author TRW
  * @date 2026-11-06
  */
@@ -14,7 +14,6 @@
 #include "lib_math.h"
 #include "drv_vofa.h"
 #include <string.h>
-#include <math.h>
 
 /**
  * @brief 把 PID 调试块的起始通道收敛到 uint8_t 可安全加 5 的范围
@@ -28,13 +27,14 @@ static inline uint8_t ClampVofaPidBase(uint16_t ch)
 
 int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_s *cfg)
 {
-    if (inst == NULL || cfg == NULL)
+    if (inst == NULL || cfg == NULL || (cfg->mode != AXIS_PID_LITE_CASCADE && cfg->mode != AXIS_PID_LITE_PARALLEL))
     {
         return -1;
     }
 
     memset(inst, 0, sizeof(AxisPidLiteInstance));
     inst->stage = cfg->stage;
+    inst->mode = cfg->mode;
     inst->delay_ms = cfg->delay_ms;
     inst->dt_max = cfg->dt_max;
     inst->vofa_enable = cfg->vofa_enable; // 位掩码：基础块 / 位置环 / 速度环，见 AxisPidLiteVofa_e
@@ -85,7 +85,6 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
     }
     LibPIDInit(&inst->pos_pid, &pos_pid_cfg);
 
-    // 速度环：输出为力矩，前馈由 Calculate 传入（与 MIT 相同的重力/惯量/摩擦前馈）
     LibPIDInit(&inst->vel_pid, &cfg->vel_pid);
 
     return 0;
@@ -133,7 +132,7 @@ static inline float CalcTimeSinceDelay(const AxisPidLiteInstance *inst, uint64_t
 static inline float SafeGetRef(const float *ptr, float default_val)
 {
     float val = (ptr != NULL) ? *ptr : default_val;
-    return isfinite(val) ? val : default_val;
+    return Lib_Math_IsFinite(val) ? val : default_val;
 }
 
 /**
@@ -142,7 +141,6 @@ static inline float SafeGetRef(const float *ptr, float default_val)
  * @param ff_speed 摩擦前馈用的速度 (rad/s)，调用方传**参考速度**：
  *        用实际速度时，静止/过零处速度噪声会让 Coulomb 项在 ±Tc 之间跳变，
  *        相当于负阻尼，容易激起 5~20 Hz 极限环（见记 2026-11-23 qqq.csv）。
- * @note 与 lib_axis_mit_lite 的前馈一致
  */
 static inline void CalcFeedforward(AxisPidLiteInstance *inst, float ref_acc, float ff_speed)
 {
@@ -173,7 +171,7 @@ static inline void CalcFeedforward(AxisPidLiteInstance *inst, float ref_acc, flo
 
     inst->params.friction_ff = friction;
     inst->params.total_ff = inst->params.gravity_ff + inst->params.inertia_ff + inst->params.friction_ff;
-    if (!isfinite(inst->params.total_ff))
+    if (!Lib_Math_IsFinite(inst->params.total_ff))
     {
         inst->params.total_ff = inst->params.gravity_ff;
     }
@@ -221,7 +219,7 @@ static inline float GenerateMultiSineTorque(const MultiSineParam_s *params, floa
 static inline float GenerateSineSweepTorque(const SineSweepParam_s *params, float t)
 {
     // 保护：无频点或单频时长非正时无法定义时序，直接返回 0
-    if (params->num_freqs == 0 || params->duration <= 0.0f || !isfinite(t))
+    if (params->num_freqs == 0 || params->duration <= 0.0f || !Lib_Math_IsFinite(t))
     {
         return 0.0f;
     }
@@ -234,11 +232,7 @@ static inline float GenerateSineSweepTorque(const SineSweepParam_s *params, floa
         return 0.0f;
     }
 
-    float t_cycle = fmodf(t, cycle);
-    if (t_cycle < 0.0f)
-    {
-        t_cycle += cycle;
-    }
+    float t_cycle = Lib_Math_WrapAngle(t, 0.0f, cycle);
 
     uint8_t idx = (uint8_t)(t_cycle / slot);
     if (idx >= params->num_freqs) // 浮点舍入兜底
@@ -357,19 +351,17 @@ static inline void SeedPid(PIDInstance *pid, float setpoint, float measure)
     pid->last_d_out = 0.0f;
 }
 
-/**
- * @brief 串级双环闭环计算
- * @param inst 实例指针
- * @param angle 反馈位置 (rad)
- * @param speed 反馈速度 (rad/s)
- * @param ref_pos 位置设定值 (rad)
- * @param ref_vel 速度设定值 (rad/s)，同时作为位置环前馈
- * @param dt 调用间隔 (s)
- * @return 力矩 (Nm)
- * @note vel_set = POS_PID(ref_pos, angle, ref_vel, dt)
- *       output  = VEL_PID(vel_set, speed, total_ff, dt)
- */
-static inline float CalcCascadePid(AxisPidLiteInstance *inst, float angle, float speed, float ref_pos, float ref_vel, float dt)
+static float CalcVelocityTorque(AxisPidLiteInstance *inst, float vel_set, float speed, float pos_torque, float dt)
+{
+    if (inst->mode == AXIS_PID_LITE_PARALLEL)
+    {
+        float vel_torque = LibPIDCalculate(&inst->vel_pid, vel_set, speed, 0.0f, dt);
+        return pos_torque + vel_torque + inst->params.total_ff;
+    }
+    return LibPIDCalculate(&inst->vel_pid, vel_set, speed, inst->params.total_ff, dt);
+}
+
+static float CalcClosedLoop(AxisPidLiteInstance *inst, float angle, float speed, float ref_pos, float ref_vel, float dt)
 {
     // 首次闭环：位置环按当前测量值播种，避免 D 项从 0 跳到当前误差
     if (!inst->pid_seeded)
@@ -377,8 +369,9 @@ static inline float CalcCascadePid(AxisPidLiteInstance *inst, float angle, float
         SeedPid(&inst->pos_pid, ref_pos, angle);
     }
 
-    // 位置环：前馈为设定速度，输出即速度环设定值
-    float vel_set = LibPIDCalculate(&inst->pos_pid, ref_pos, angle, ref_vel, dt);
+    const bool parallel = inst->mode == AXIS_PID_LITE_PARALLEL;
+    float pos_output = LibPIDCalculate(&inst->pos_pid, ref_pos, angle, parallel ? 0.0f : ref_vel, dt);
+    float vel_set = parallel ? ref_vel : pos_output;
 
     // 速度环设定值此时才确定，同样在首次闭环时播种
     if (!inst->pid_seeded)
@@ -387,8 +380,15 @@ static inline float CalcCascadePid(AxisPidLiteInstance *inst, float angle, float
         inst->pid_seeded = 1;
     }
 
-    // 速度环：前馈为重力/惯量/摩擦力矩，输出为最终力矩
-    return LibPIDCalculate(&inst->vel_pid, vel_set, speed, inst->params.total_ff, dt);
+    float output = CalcVelocityTorque(inst, vel_set, speed, parallel ? pos_output : 0.0f, dt);
+    if (!Lib_Math_IsFinite(output))
+    {
+        LibPIDReset(&inst->pos_pid);
+        LibPIDReset(&inst->vel_pid);
+        inst->pid_seeded = 0;
+        return inst->params.gravity_ff;
+    }
+    return output;
 }
 
 float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *state, const AxisLiteRef_s *ref)
@@ -401,16 +401,16 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
     // ======== 公共反馈与重力前馈 ========
     float gear = inst->params.gear_ratio;
     // 保护：减速比为 0 或非有限值时按直驱 (1.0) 处理，避免除零产生 Inf/NaN
-    if (!isfinite(gear) || gear == 0.0f)
+    if (!Lib_Math_IsFinite(gear) || gear == 0.0f)
     {
         gear = 1.0f;
     }
 
     // 反馈从电机侧转换到输出侧（减速比影响位置/速度/加速度/力矩）
-    float angle_motor = state->position;                             // 电机侧 rad
-    float speed_motor = state->speed;                                // 电机侧 rad/s
-    float angle = isfinite(angle_motor) ? angle_motor / gear : 0.0f; // 输出侧 rad
-    float speed = isfinite(speed_motor) ? speed_motor / gear : 0.0f; // 输出侧 rad/s
+    float angle_motor = state->position;                                      // 电机侧 rad
+    float speed_motor = state->speed;                                         // 电机侧 rad/s
+    float angle = Lib_Math_IsFinite(angle_motor) ? angle_motor / gear : 0.0f; // 输出侧 rad
+    float speed = Lib_Math_IsFinite(speed_motor) ? speed_motor / gear : 0.0f; // 输出侧 rad/s
 
     inst->params.gravity_ff = inst->params.gravity * Lib_Math_Cos(angle); // Nm
 
@@ -492,7 +492,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         // 循环播放：t 超过时长时重置
         if (T > 0.0f && t > T)
         {
-            t = fmodf(t, T);
+            t = Lib_Math_WrapAngle(t, 0.0f, T);
         }
 
         // 生成多正弦叠加力矩
@@ -531,8 +531,8 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         }
 
         // 前馈只有重力（摩擦/惯量尚未辨识，不参与前馈）
-        output = LibPIDCalculate(&inst->vel_pid, ref_vel, speed, inst->params.total_ff, dt);
-        if (!isfinite(output))
+        output = CalcVelocityTorque(inst, ref_vel, speed, 0.0f, dt);
+        if (!Lib_Math_IsFinite(output))
         {
             LibPIDReset(&inst->vel_pid);
             inst->pid_seeded = 0;
@@ -562,14 +562,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
 
         CalcFeedforward(inst, ref_acc, ref_vel);
 
-        output = CalcCascadePid(inst, angle, speed, ref_pos, ref_vel, dt);
-        if (!isfinite(output))
-        {
-            LibPIDReset(&inst->pos_pid);
-            LibPIDReset(&inst->vel_pid);
-            inst->pid_seeded = 0; // 重新播种，避免下一拍 D 项从陈旧值起跳
-            output = inst->params.gravity_ff;
-        }
+        output = CalcClosedLoop(inst, angle, speed, ref_pos, ref_vel, dt);
         break;
     }
 
@@ -580,19 +573,12 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
 
         CalcFeedforward(inst, ref_acc, ref_vel);
 
-        output = CalcCascadePid(inst, angle, speed, ref_pos, ref_vel, dt);
-        if (!isfinite(output))
-        {
-            LibPIDReset(&inst->pos_pid);
-            LibPIDReset(&inst->vel_pid);
-            inst->pid_seeded = 0; // 重新播种，避免下一拍 D 项从陈旧值起跳
-            output = inst->params.gravity_ff;
-        }
+        output = CalcClosedLoop(inst, angle, speed, ref_pos, ref_vel, dt);
         break;
     }
 
     default:
-        // 未知阶段：仅重力前馈（与 MIT 版空设定值的输出一致）
+        // 未知阶段：仅重力前馈
         output = inst->params.gravity_ff;
         break;
     }
@@ -616,8 +602,8 @@ vofa_output:
         VofaSetChannel((uint8_t)(b + 6), inst->params.gravity_ff);  // 重力前馈 (Nm)
         VofaSetChannel((uint8_t)(b + 7), inst->params.inertia_ff);  // 惯量前馈 (Nm)
         VofaSetChannel((uint8_t)(b + 8), inst->params.friction_ff); // 摩擦前馈 / chirp (Nm)
-        /* B+9 ~ B+10: 串级 PID 输出 */
-        VofaSetChannel((uint8_t)(b + 9), inst->pos_pid.output);  // 位置环输出 = 速度环设定值 (rad/s)
+        /* B+9 ~ B+10: PID 输出 */
+        VofaSetChannel((uint8_t)(b + 9), inst->pos_pid.output);  // 串级速度 (rad/s) 或并联力矩 (Nm)
         VofaSetChannel((uint8_t)(b + 10), inst->vel_pid.output); // 速度环输出 (Nm)
         /* B+11: setref值，最终发送给电机的电流/力矩值 */
         VofaSetChannel((uint8_t)(b + 11), setref);
@@ -627,16 +613,16 @@ vofa_output:
      * （error / p_out / i_out / d_out / feedforward_out / output），
      * 起始通道分别由两个 base 指定。
      * output = p_out + i_out + d_out + feedforward_out（再经输出滤波/限幅）。
-     * error 已做误差归一化；非串级阶段 PID 未运行，输出保持上次值。 */
+     * error 已做误差归一化；PID 未运行时输出保持上次值。 */
     if (inst->vofa_enable & AXIS_PID_LITE_VOFA_POS_PID)
     {
         uint8_t p = inst->vofa_pos_pid_base_ch;
-        VofaSetChannel((uint8_t)(p + 0), inst->pos_pid.error);           // 误差 (rad)
-        VofaSetChannel((uint8_t)(p + 1), inst->pos_pid.p_out);           // P 项 (rad/s)
-        VofaSetChannel((uint8_t)(p + 2), inst->pos_pid.i_out);           // I 项 (rad/s)
-        VofaSetChannel((uint8_t)(p + 3), inst->pos_pid.d_out);           // D 项 (rad/s)
-        VofaSetChannel((uint8_t)(p + 4), inst->pos_pid.feedforward_out); // 前馈 (rad/s)
-        VofaSetChannel((uint8_t)(p + 5), inst->pos_pid.output);          // 总输出 (rad/s)
+        VofaSetChannel((uint8_t)(p + 0), inst->pos_pid.error); // 误差 (rad)
+        VofaSetChannel((uint8_t)(p + 1), inst->pos_pid.p_out);
+        VofaSetChannel((uint8_t)(p + 2), inst->pos_pid.i_out);
+        VofaSetChannel((uint8_t)(p + 3), inst->pos_pid.d_out);
+        VofaSetChannel((uint8_t)(p + 4), inst->pos_pid.feedforward_out);
+        VofaSetChannel((uint8_t)(p + 5), inst->pos_pid.output);
     }
     if (inst->vofa_enable & AXIS_PID_LITE_VOFA_VEL_PID)
     {

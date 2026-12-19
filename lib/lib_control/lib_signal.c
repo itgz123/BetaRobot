@@ -1,5 +1,5 @@
 #include "lib_signal.h"
-#include <math.h>
+#include "lib_math_scalar.h"
 #include <stddef.h>
 
 #ifndef LIB_SIGNAL_STANDALONE
@@ -69,12 +69,12 @@ bool LibSignalPulseUpdate(LibSignalTimer_s *timer, bool input, uint64_t now_us, 
 
 bool LibSignalHysteresis(bool previous, float input, float low, float high)
 {
-    return isfinite(input) && isfinite(low) && isfinite(high) && low < high && (previous ? input > low : input >= high);
+    return Lib_Math_IsFinite(input) && Lib_Math_IsFinite(low) && Lib_Math_IsFinite(high) && low < high && (previous ? input > low : input >= high);
 }
 
 bool LibSignalWindow(float input, float low, float high)
 {
-    return isfinite(input) && isfinite(low) && isfinite(high) && input >= low && input <= high;
+    return Lib_Math_IsFinite(input) && Lib_Math_IsFinite(low) && Lib_Math_IsFinite(high) && input >= low && input <= high;
 }
 
 bool LibSignalLatch(bool previous, bool set, bool reset)

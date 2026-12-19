@@ -3,16 +3,25 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior planner)
+modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior planner axis_pid_lite)
 if (($#)); then modules=("$@"); fi
 for module in "${modules[@]}"; do
     name="lib_$module"
-    options=(-I"$name" -Ilib_math -Ilib_signal -D"${name^^}_USED" -D"${name^^}_STANDALONE")
+    if [[ $module == axis_pid_lite ]]; then
+        printf '#define LIB_PID_USED\n#define LIB_AXIS_PID_LITE_USED\n' > "$work/app_cfg.h"
+        printf '#include <stdint.h>\nuint64_t DWT_GetTimeUs(void);\n' > "$work/bsp_dwt.h"
+        "${CC:-gcc}" -std=c23 -O2 -Wall -Wextra -Wshadow -Wconversion -Werror -I"$work" -Ilib_axis_lite -Ilib_pid -Ilib_math -I../drv/drv_vofa \
+            lib_pid/lib_pid.c lib_axis_lite/lib_axis_pid_lite.c lib_axis_lite/tools/test_axis_pid_lite.c -lm -o "$work/$module"
+        "$work/$module"
+        printf '%s OK\n' "$name"
+        continue
+    fi
+    options=(-Ilib_control -Ilib_math -D"${name^^}_USED" -D"${name^^}_STANDALONE")
     case "$module" in
-        input|fault) options+=(-DLIB_SIGNAL_STANDALONE lib_signal/lib_signal.c) ;;
+        input|fault) options+=(-DLIB_SIGNAL_STANDALONE lib_control/lib_signal.c) ;;
     esac
     "${CC:-gcc}" -std=c11 -O2 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror "${options[@]}" \
-        "$name/$name.c" "$name/tools/test_$module.c" -lm -o "$work/$module"
+        "lib_control/$name.c" "lib_control/tools/test_$module.c" -lm -o "$work/$module"
     "$work/$module"
     printf '%s OK\n' "$name"
 done

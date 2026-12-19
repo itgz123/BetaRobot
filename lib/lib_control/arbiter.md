@@ -75,4 +75,4 @@ LibArbiterResult_s OperatorUpdate(const OperatorSnapshot_s *input)
 
 ## 验证
 
-在本目录执行 `bash tools/test_arbiter.sh`。测试使用 `LIB_ARBITER_STANDALONE` 跳过固件配置，覆盖优先级、失能阻断、换源、无匹配、多实例、非法配置和异常输入。
+在仓库根目录执行 `bash lib/tools/test_control.sh arbiter`。测试使用 `LIB_ARBITER_STANDALONE` 跳过固件配置，覆盖优先级、失能阻断、换源、无匹配、多实例、非法配置和异常输入。

@@ -1,5 +1,5 @@
 #include "lib_input_map.h"
-#include <math.h>
+#include "lib_math_scalar.h"
 
 #ifndef LIB_INPUT_MAP_STANDALONE
 #include "app_cfg.h"
@@ -20,7 +20,7 @@ bool LibInputMapInit(LibInputMapInstance_s *inst, const LibInputMapRule_s *rules
     for (size_t index = 0; index < count; ++index)
     {
         const LibInputMapRule_s *rule = &rules[index];
-        if (rule->input >= input_count || rule->action >= action_count || (unsigned)rule->mode > LIB_INPUT_MAP_DELTA || !isfinite(rule->gain))
+        if (rule->input >= input_count || rule->action >= action_count || (unsigned)rule->mode > LIB_INPUT_MAP_DELTA || !Lib_Math_IsFinite(rule->gain))
         {
             return false;
         }
@@ -75,7 +75,7 @@ bool LibInputMapUpdate(const LibInputMapInstance_s *inst, const LibInputMapSampl
             return false;
         }
         actions[rule->action] += value * rule->gain;
-        if (!isfinite(actions[rule->action]))
+        if (!Lib_Math_IsFinite(actions[rule->action]))
         {
             ClearActions(actions, action_count);
             return false;

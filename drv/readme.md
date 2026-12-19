@@ -42,25 +42,25 @@ motor
 
 ### lib
 
-##### 1. lib_mit
+##### 1. lib_control
+
+输入处理、仲裁、联锁、行为与单轴规划（`lib_planner`）
 
 ##### 2. lib_pid
 
-##### 3. lib_planner
-
-##### 4. lib_dh_matrix
+##### 3. lib_dh_matrix
 
 运动学正逆解
 
-##### 5. lib_chassis
+##### 4. lib_chassis
 
 运动学正逆解
 
-##### 6. lib_axis_lite
+##### 5. lib_axis_lite
 
-单轴关节控制（MIT / 位置+速度串级 PID），输入位置/速度/加速度，输出力矩
+单轴关节控制（位置+速度串级或并联 PID），输入位置/速度/加速度，输出力矩。使用 `LIB_AXIS_PID_LITE_USED` 和 `LIB_PID_USED`。默认串级；原 MIT 轴改用 `AxisPidLite_Init_Config_s`，设置 `.mode = AXIS_PID_LITE_PARALLEL`、`.pos_pid.kp = 原 kp`、`.vel_pid.kp = 原 kd`，其余 PID 参数置零，保留原轴参数和角度归一化设置。
 
-##### 7. lib_motor
+##### 6. lib_motor
 
 支持3个环pid（位置/速度/电流级联 + 反馈后处理）
 

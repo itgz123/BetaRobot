@@ -1,5 +1,5 @@
 #include "lib_constraint.h"
-#include <math.h>
+#include "lib_math_scalar.h"
 #include <stddef.h>
 
 #ifndef LIB_CONSTRAINT_STANDALONE
@@ -13,7 +13,7 @@ bool LibConstraintBegin(LibConstraintRange_s *range, float minimum, float maximu
     {
         return false;
     }
-    *range = (LibConstraintRange_s){.min = minimum, .max = maximum, .valid = isfinite(minimum) && isfinite(maximum) && minimum <= maximum};
+    *range = (LibConstraintRange_s){.min = minimum, .max = maximum, .valid = Lib_Math_IsFinite(minimum) && Lib_Math_IsFinite(maximum) && minimum <= maximum};
     return range->valid;
 }
 
@@ -23,7 +23,7 @@ bool LibConstraintIntersect(LibConstraintRange_s *range, float minimum, float ma
     {
         return false;
     }
-    if (!isfinite(minimum) || !isfinite(maximum) || minimum > maximum)
+    if (!Lib_Math_IsFinite(minimum) || !Lib_Math_IsFinite(maximum) || minimum > maximum)
     {
         range->valid = false;
         return false;
@@ -48,12 +48,12 @@ bool LibConstraintClamp(const LibConstraintRange_s *range, float input, float *o
     {
         return false;
     }
-    if (range == NULL || !range->valid || !isfinite(input))
+    if (range == NULL || !range->valid || !Lib_Math_IsFinite(input))
     {
         *output = 0.0f;
         return false;
     }
-    *output = input < range->min ? range->min : (input > range->max ? range->max : input);
+    *output = Lib_Math_Clamp(input, range->min, range->max);
     return true;
 }
 

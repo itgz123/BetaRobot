@@ -1,6 +1,6 @@
 #include "lib_signal.h"
 #include <assert.h>
-#include <math.h>
+#include "lib_math_scalar.h"
 
 int main(void)
 {
