@@ -33,6 +33,8 @@ set(MODULE_SOURCES
     lib_imu_preproc/lib_imu_preproc.c
     lib_kf/lib_ekf/lib_ekf.c
     lib_kf/lib_eskf/lib_eskf.c
+    lib_lqr/lib_lqr.c
+    lib_lqr/lib_lqr_solve.c
     lib_mahony/lib_mahony.c
     lib_malloc/lib_malloc.c
     lib_math/lib_math.c
@@ -75,6 +77,7 @@ set(MODULE_INCLUDE_DIRS
     lib_kf
     lib_kf/lib_ekf
     lib_kf/lib_eskf
+    lib_lqr
     lib_mahony
     lib_malloc
     lib_math

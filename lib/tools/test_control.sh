@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior planner pid axis_pid_lite)
+modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior planner pid axis_pid_lite lqr)
 if (($#)); then modules=("$@"); fi
 for module in "${modules[@]}"; do
     name="lib_$module"
@@ -21,12 +21,14 @@ for module in "${modules[@]}"; do
         printf '%s OK\n' "$name"
         continue
     fi
-    options=(-Ilib_control -Ilib_math -D"${name^^}_USED" -D"${name^^}_STANDALONE")
+    directory=lib_control
+    options=(-Ilib_math -D"${name^^}_USED" -D"${name^^}_STANDALONE")
     case "$module" in
+        lqr) directory=lib_lqr; options+=(lib_lqr/lib_lqr_solve.c) ;;
         input|fault) options+=(-DLIB_SIGNAL_STANDALONE lib_control/lib_signal.c) ;;
     esac
     "${CC:-gcc}" -std=c11 -O2 -Wall -Wextra -Wpedantic -Wconversion -Wshadow -Werror "${options[@]}" \
-        "lib_control/$name.c" "lib_control/tools/test_$module.c" -lm -o "$work/$module"
+        -I"$directory" "$directory/$name.c" "$directory/tools/test_$module.c" -lm -o "$work/$module"
     "$work/$module"
     printf '%s OK\n' "$name"
 done
