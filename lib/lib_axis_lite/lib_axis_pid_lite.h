@@ -136,6 +136,10 @@ typedef struct
  */
 int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_s *cfg);
 
+void AxisPidLiteResetFeedback(AxisPidLiteInstance *inst);
+
+float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float motor_limit, float backcalc_gain);
+
 /**
  * @brief 计算控制输出，返回 setref 力矩值（不调用 motor.set_ref，由 app 手动设置）
  * @param inst 实例指针

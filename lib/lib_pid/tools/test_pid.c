@@ -72,6 +72,38 @@ static void TestIntegralFreeze(float direction)
     assert(pid.i_out == 0.0f);
 }
 
+static void TestFinalSaturation(float direction)
+{
+    PIDInstance pid;
+    const PID_Init_Config_s config = {.ki = 1.0f, .integral_limit = 0.5f, .config_mask = PID_ENABLE_INTEGRAL_LIMIT};
+    LibPIDInit(&pid, &config);
+    pid.i_out = direction * 0.25f;
+    LibPIDCalculate(&pid, direction, 0.0f, 0.0f, 0.125f);
+    LibPIDTrackSaturation(&pid, direction * 1.125f, direction, 0.0f);
+    assert(pid.i_out == direction * 0.25f && pid.i_term == 0.0f);
+
+    LibPIDCalculate(&pid, direction, 0.0f, 0.0f, 0.125f);
+    LibPIDTrackSaturation(&pid, direction * 1.0625f, direction, 2.0f);
+    assert(pid.i_out == direction * 0.25f && pid.i_term == 0.0f);
+
+    LibPIDCalculate(&pid, direction, 0.0f, 0.0f, 0.125f);
+    LibPIDTrackSaturation(&pid, direction * 1.625f, direction, 2.0f);
+    assert(pid.i_out == direction * 0.125f && pid.i_term == -direction * 0.125f);
+    LibPIDCalculate(&pid, -direction, 0.0f, 0.0f, 0.125f);
+    LibPIDTrackSaturation(&pid, direction * 1.5f, direction, 0.0f);
+    assert(pid.i_out == 0.0f && pid.i_term == -direction * 0.125f);
+
+    LibPIDCalculate(&pid, direction, 0.0f, 0.0f, 0.125f);
+    LibPIDTrackSaturation(&pid, direction, direction, 2.0f);
+    assert(pid.i_out == direction * 0.125f);
+    LibPIDCalculate(&pid, 0.0f, 0.0f, 0.0f, 0.0f);
+    LibPIDTrackSaturation(&pid, direction * 10.0f, direction, 2.0f);
+    assert(pid.i_out == direction * 0.125f);
+    LibPIDCalculate(&pid, 0.0f, 0.0f, 0.0f, 0.125f);
+    LibPIDTrackSaturation(&pid, direction * 10.0f, direction, 2.0f);
+    assert(pid.i_out == -direction * config.integral_limit);
+}
+
 static void TestCurrentDerivativeSaturation(void)
 {
     PIDInstance pid;
@@ -97,5 +129,7 @@ int main(void)
     TestIntegralLimit(-1.0f);
     TestIntegralFreeze(1.0f);
     TestIntegralFreeze(-1.0f);
+    TestFinalSaturation(1.0f);
+    TestFinalSaturation(-1.0f);
     TestCurrentDerivativeSaturation();
 }

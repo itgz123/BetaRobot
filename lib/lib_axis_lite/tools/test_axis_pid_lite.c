@@ -81,6 +81,39 @@ static void TestIndependentIntegrals(void)
     CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), -0.002f);
 }
 
+static void TestTorqueLimit(AxisPidLiteMode_e mode, float gear)
+{
+    AxisPidLiteInstance axis;
+    const AxisPidLite_Init_Config_s config = {
+        .stage = AXIS_LITE_STAGE_NORMAL,
+        .mode = mode,
+        .params = {.gear_ratio = gear, .inertia = 0.5f},
+        .pos_pid = {.kp = 1.0f},
+        .vel_pid = {.kp = 1.0f, .ki = 1.0f, .integral_limit = 0.25f, .config_mask = PID_ENABLE_INTEGRAL_LIMIT},
+    };
+    const AxisLiteRef_s ref = {.position = 0.5f, .speed = 0.5f, .acceleration = 4.0f};
+    AxisLiteState_s state = {0};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 3.0f / gear);
+    axis.vel_pid.i_out = 0.1f;
+    now_us += 2000;
+    const float requested = AxisPidLiteCalculate(&axis, &state, &ref);
+    assert(axis.vel_pid.i_out > 0.1f);
+    CheckNear(AxisPidLiteLimitTorque(&axis, requested, 1.0f, 2.0f), 2.0f / gear);
+    CheckNear(axis.vel_pid.i_out, 0.1f - 0.004f * 1.1f);
+    state.speed = 3.0f * gear;
+    now_us += 2000;
+    const float recovered = AxisPidLiteCalculate(&axis, &state, &ref);
+    CheckNear(axis.params.inertia_ff, 2.0f);
+    CheckNear(AxisPidLiteLimitTorque(&axis, recovered, 1.0f, 2.0f), recovered);
+    assert(axis.vel_pid.i_term < 0.0f);
+    AxisPidLiteResetFeedback(&axis);
+    assert(!axis.pid_seeded && axis.vel_pid.i_out == 0.0f);
+    now_us += 100000;
+    AxisPidLiteCalculate(&axis, &state, &ref);
+    assert(axis.vel_pid.dt == 0.0f && axis.vel_pid.i_out == 0.0f);
+}
+
 static void TestModes(void)
 {
     AxisPidLiteInstance axis;
@@ -115,5 +148,7 @@ int main(void)
 {
     TestParallelFeedback();
     TestIndependentIntegrals();
+    TestTorqueLimit(AXIS_PID_LITE_CASCADE, 2.0f);
+    TestTorqueLimit(AXIS_PID_LITE_PARALLEL, -2.0f);
     TestModes();
 }

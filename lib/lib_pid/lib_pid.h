@@ -201,4 +201,6 @@ void LibPIDReset(PIDInstance *instance);
  */
 float LibPIDCalculate(PIDInstance *instance, float setpoint, float measure, float feedforward, float dt);
 
+void LibPIDTrackSaturation(PIDInstance *instance, float requested, float applied, float backcalc_gain);
+
 #endif /* __LIB_PID_H */

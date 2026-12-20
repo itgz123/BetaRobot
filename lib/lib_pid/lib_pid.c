@@ -25,6 +25,7 @@
 #ifdef LIB_PID_USED
 
 #include "lib_math.h"
+#include <math.h>
 #include <string.h>
 
 /*------------- 私有函数声明 --------------*/
@@ -267,6 +268,7 @@ float LibPIDCalculate(PIDInstance *instance, float setpoint, float measure, floa
     if ((instance->config_mask & PID_ENABLE_DEADBAND) && FABS(instance->error) < instance->deadband)
     {
         instance->i_out = 0.0f;
+        instance->i_term = 0.0f;
         instance->last_error = instance->error;
         instance->last_measure = measure;
         instance->output = 0.0f;
@@ -349,6 +351,27 @@ float LibPIDCalculate(PIDInstance *instance, float setpoint, float measure, floa
     instance->last_output = instance->output;
 
     return instance->output;
+}
+
+void LibPIDTrackSaturation(PIDInstance *instance, float requested, float applied, float backcalc_gain)
+{
+    if (instance == NULL || instance->ki == 0.0f || !(instance->dt > 0.0f) || !Lib_Math_IsFinite(instance->dt) || requested == applied ||
+        !Lib_Math_IsFinite(requested) || !Lib_Math_IsFinite(applied) ||
+        ((instance->config_mask & PID_ENABLE_DEADBAND) && FABS(instance->error) < instance->deadband))
+        return;
+
+    const float previous = instance->i_out - instance->i_term;
+    float residual = applied - requested;
+    if ((residual < 0.0f && instance->i_term > 0.0f) || (residual > 0.0f && instance->i_term < 0.0f))
+    {
+        residual = residual < 0.0f ? fminf(0.0f, residual + instance->i_term) : fmaxf(0.0f, residual + instance->i_term);
+        instance->i_out = previous;
+    }
+    if (backcalc_gain > 0.0f && Lib_Math_IsFinite(backcalc_gain))
+        instance->i_out += fminf(backcalc_gain * instance->dt, 1.0f) * residual;
+    if (instance->config_mask & PID_ENABLE_INTEGRAL_LIMIT)
+        instance->i_out = Lib_Math_Clamp(instance->i_out, -instance->integral_limit, instance->integral_limit);
+    instance->i_term = instance->i_out - previous;
 }
 
 #endif /* LIB_PID_USED */

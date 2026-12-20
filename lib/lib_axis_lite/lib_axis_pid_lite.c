@@ -351,6 +351,35 @@ static inline void SeedPid(PIDInstance *pid, float setpoint, float measure)
     pid->last_d_out = 0.0f;
 }
 
+void AxisPidLiteResetFeedback(AxisPidLiteInstance *inst)
+{
+    if (inst == NULL)
+        return;
+    LibPIDReset(&inst->pos_pid);
+    LibPIDReset(&inst->vel_pid);
+    inst->pid_seeded = 0;
+    inst->calc_flag = 0;
+}
+
+static float AxisGearRatio(const AxisPidLiteInstance *inst)
+{
+    const float gear = inst->params.gear_ratio;
+    return Lib_Math_IsFinite(gear) && gear != 0.0f ? gear : 1.0f;
+}
+
+float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float motor_limit, float backcalc_gain)
+{
+    if (inst == NULL || !Lib_Math_IsFinite(requested) || !Lib_Math_IsFinite(motor_limit) || motor_limit < 0.0f)
+        return 0.0f;
+    const float applied = Lib_Math_Clamp(requested, -motor_limit, motor_limit);
+    if (applied != requested && inst->pid_seeded && (inst->stage == AXIS_LITE_STAGE_NORMAL || inst->stage == AXIS_LITE_STAGE_TUNE))
+    {
+        const float gear = AxisGearRatio(inst);
+        LibPIDTrackSaturation(&inst->vel_pid, requested * gear, applied * gear, backcalc_gain);
+    }
+    return applied;
+}
+
 static float CalcVelocityTorque(AxisPidLiteInstance *inst, float vel_set, float speed, float pos_torque, float dt)
 {
     if (inst->mode == AXIS_PID_LITE_PARALLEL)
@@ -399,12 +428,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
     }
 
     // ======== 公共反馈与重力前馈 ========
-    float gear = inst->params.gear_ratio;
-    // 保护：减速比为 0 或非有限值时按直驱 (1.0) 处理，避免除零产生 Inf/NaN
-    if (!Lib_Math_IsFinite(gear) || gear == 0.0f)
-    {
-        gear = 1.0f;
-    }
+    const float gear = AxisGearRatio(inst);
 
     // 反馈从电机侧转换到输出侧（减速比影响位置/速度/加速度/力矩）
     float angle_motor = state->position;                                      // 电机侧 rad

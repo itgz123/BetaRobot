@@ -6,6 +6,10 @@
 
 在仓库根目录执行 `bash lib/tools/test_control.sh` 可运行全部控制模块和单轴 PID 测试，也可追加模块名（例如 `input fault` 或 `axis_pid_lite`）。每个 `tools/test_*.c` 都包含完整调用示例。
 
+外部限幅时，每次 `LibPIDCalculate` 后最多调用一次 `LibPIDTrackSaturation(pid, requested, applied, backcalc_gain)`，传入同一坐标系、与积分项同单位的限幅前后总指令。该函数只修正后续周期的积分状态，不改写本拍已算出的输出。它撤销加深饱和的积分增量，保留有助退出饱和的增量，再按 `min(Kaw × dt, 1)` 回算剩余限幅差，并保持原积分限幅。`Kaw` 单位 s⁻¹，设为 0 只做条件积分。
+
+单轴闭环在叠加全部力矩后调用 `AxisPidLiteLimitTorque`，其返回值为限幅后的电机侧指令，内部按减速比换算后仅校正速度 PID。不要再对同一限幅重复调用 `LibPIDTrackSaturation`。失能时调用 `AxisPidLiteResetFeedback` 清除两环历史和时间基准。
+
 所有时间均为同一单调时基的 `uint64_t` 微秒；无堆、无任务、无内部时钟。每个对象先清零，有 `Init` 的对象还要检查初始化结果。表、回调上下文和阈值数组由应用持有且生命周期覆盖实例，表初始化后不修改。回调不得重入同一实例，跨任务同步由调用方负责。无效结果不得当作控制指令；全局失能、超时和本地保护独立于行为逻辑。
 
 | 模块 | 使用约定 |
