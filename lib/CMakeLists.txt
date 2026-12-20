@@ -22,7 +22,6 @@ set(MODULE_SOURCES
     lib_control/lib_fault.c
     lib_control/lib_sequence.c
     lib_control/lib_behavior.c
-    lib_control/lib_planner.c
     lib_crc/lib_crc.c
     lib_crc/lib_crc_tables.c
     lib_format/lib_format.c

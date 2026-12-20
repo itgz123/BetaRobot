@@ -698,6 +698,8 @@ static void test_errors(void)
     bad = good;
     bad.jmax = 0.0f;
     check(LibTrajJerkPlan(&traj, &bad) == LIB_TRAJ_JERK_PLAN_ERR_PARAM, "jmax=0 → ERR_PARAM");
+    bad.jmax = INFINITY;
+    check(LibTrajJerkPlan(&traj, &bad) == LIB_TRAJ_JERK_PLAN_ERR_PARAM, "jmax=∞ → ERR_PARAM");
 
     bad = good;
     bad.v0 = NAN;
@@ -802,6 +804,74 @@ static void test_coverage(void)
     case_plan("顶格边界原地不动", (LibTrajJerkPlan_Request_s){0.0f, V, A, 0.0f, V, A, V, A, J}, LIB_TRAJ_JERK_PLAN_OK);
 }
 
+static void test_velocity(void)
+{
+    LibTrajJerkVelocityLimits_s limits = {.vmax = 3.0f, .amax = 10.0f, .jmax = 500.0f};
+    LibTraj_Output_s state = {0};
+    const float dt = 0.002f;
+    check(LibTrajJerkVelocityStep(&state, &limits, 3.0f, dt) == LIB_TRAJ_JERK_PLAN_OK, "速度阶跃起步");
+    check(fabsf(state.position - 6.666667e-7f) < 1e-10f && fabsf(state.velocity - 0.001f) < 1e-7f && fabsf(state.acceleration - 1.0f) < 1e-6f,
+          "首拍按恒 jerk 精确积分");
+    check(LibTrajJerkVelocityStep(&state, &limits, 5.0f, 0.498f) == LIB_TRAJ_JERK_PLAN_OK && state.finished && state.velocity == 3.0f &&
+              fabsf(state.position - 1.02f) < 1e-5f,
+          "跨加速、减加速、限速巡航");
+    for (int step = 0; step < 550; ++step)
+    {
+        const float target = step < 350 ? -3.0f : 0.0f;
+        const float previous = state.acceleration;
+        check(LibTrajJerkVelocityStep(&state, &limits, target, dt) == LIB_TRAJ_JERK_PLAN_OK, "反转再刹停");
+        check(fabsf(state.acceleration - previous) <= limits.jmax * dt + 1e-4f && fabsf(state.velocity) <= limits.vmax + 1e-5f &&
+                  fabsf(state.acceleration) <= limits.amax + 1e-5f,
+              "反转过程 v/a/j 受限");
+        if (step == 349)
+            check(state.finished && state.velocity == -3.0f, "反向巡航");
+    }
+    const float stopped = state.position;
+    check(state.finished && state.velocity == 0.0f && state.acceleration == 0.0f, "松杆停稳");
+    check(LibTrajJerkVelocityStep(&state, &limits, 0.0f, dt) == LIB_TRAJ_JERK_PLAN_OK && state.position == stopped, "停稳后锁位");
+
+    limits.position_min = -0.218f;
+    limits.position_max = 0.522f;
+    state = (LibTraj_Output_s){0};
+    for (int direction = 1; direction >= -1; direction -= 2)
+    {
+        const float target = (float)direction * limits.vmax;
+        for (int step = 0; step < 600; ++step)
+        {
+            const float previous = state.acceleration;
+            check(LibTrajJerkVelocityStep(&state, &limits, target, dt) == LIB_TRAJ_JERK_PLAN_OK, "限位跟踪");
+            check(state.position >= limits.position_min && state.position <= limits.position_max &&
+                      fabsf(state.acceleration - previous) <= limits.jmax * dt + 1e-4f,
+                  "限位前制动，不硬截断加速度");
+        }
+        const float edge = direction > 0 ? limits.position_max : limits.position_min;
+        check(fabsf(state.position - edge) < 1e-5f && state.velocity == 0.0f && state.acceleration == 0.0f, "持续推杆停在边界附近");
+    }
+    float target = 0.0f;
+    for (int step = 0; step < 200000; ++step)
+    {
+        if (step % 300 == 0)
+            target = srand1() * limits.vmax;
+        const float period = dt + 0.0005f * srand1();
+        const float previous = state.acceleration;
+        check(LibTrajJerkVelocityStep(&state, &limits, target, period) == LIB_TRAJ_JERK_PLAN_OK && state.position >= limits.position_min &&
+                  state.position <= limits.position_max && fabsf(state.acceleration - previous) <= limits.jmax * period + 1e-4f,
+              "周期抖动下换向和制动保持限位与 jerk 约束");
+    }
+    const LibTraj_Output_s before = state;
+    check(LibTrajJerkVelocityStep(&state, &limits, NAN, dt) == LIB_TRAJ_JERK_PLAN_ERR_PARAM, "拒绝非有限目标");
+    check(LibTrajJerkVelocityStep(&state, &limits, 0.0f, -dt) == LIB_TRAJ_JERK_PLAN_ERR_PARAM, "拒绝负 dt");
+    limits.position_max = limits.position_min;
+    check(LibTrajJerkVelocityStep(&state, &limits, 0.0f, dt) == LIB_TRAJ_JERK_PLAN_ERR_PARAM, "拒绝无效限位");
+    check(memcmp(&before, &state, sizeof(state)) == 0, "速度规划失败后状态不变");
+
+    LibTraj_Traj_s traj;
+    const LibTrajJerkPlan_Request_s small = {.p1 = 5e-4f, .vmax = 3.0f, .amax = 10.0f, .jmax = 500.0f};
+    check(LibTrajJerkPlan(&traj, &small) == LIB_TRAJ_JERK_PLAN_OK && traj.total > 0.0f, "亚毫弧度位移不被忽略");
+    LibTrajEndState(&traj, &state);
+    check(fabsf(state.position - small.p1) < 1e-8f, "短行程终点");
+}
+
 /*============================ main ============================*/
 
 int main(int argc, char **argv)
@@ -843,6 +913,7 @@ int main(int argc, char **argv)
     test_must_be_feasible();
     test_errors();
     test_coverage();
+    test_velocity();
 
     printf("\n%s（失败项 %d）\n", (s_fail == 0) ? "==> PASS" : "==> FAIL", s_fail);
     return (s_fail == 0) ? 0 : 1;

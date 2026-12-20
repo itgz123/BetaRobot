@@ -1,8 +1,8 @@
 /**
  * @file lib_traj_jerk.h
- * @brief 单轴点到点轨迹规划器：**完整任意起止** + jerk 受限（位置 3 次）
+ * @brief 单轴 jerk 受限轨迹：逐拍速度跟踪 LibTrajJerkVelocityStep 或点到点规划 LibTrajJerkPlan。
  *
- * @note 输入：起止六边界 (p,v,a) + 三个上限 (vmax, amax, jmax)；
+ * @note 点到点输入：起止六边界 (p,v,a) + 三个上限 (vmax, amax, jmax)；
  *       输出：一条填进 LibTraj_Traj_s 的**预计算轨迹**（全部段都是常值 jerk 的
  *       位置 3 次段，故加速度连续、jerk 分段常值 —— 正是"a 不突变、j 可突变"）。
  *       拿到轨迹后每拍 LibTrajStep 采样，目标变了就整条重新 LibTrajJerkPlan。
@@ -56,6 +56,21 @@ typedef struct
     float vmax, amax, jmax; /* 三个上限，均须 > 0 */
 } LibTrajJerkPlan_Request_s;
 
+typedef struct
+{
+    float vmax, amax, jmax;
+    float position_min, position_max;
+} LibTrajJerkVelocityLimits_s;
+
+/**
+ * @brief 逐拍跟踪目标速度，原地更新参考 p/v/a/j；到速后匀速续行，零速锁位。
+ * @note state 只在交接时由反馈初始化。三相位解析推进，无点到点搜索；dt 单位秒。
+ *       position_min/max 同为 0 时不限位，否则预估下一拍制动终点，必要时提前刹车。
+ *       初态已无足够制动距离时位置边界优先。finished 表示已到目标速度且加速度为零。
+ *       失败不改写 state。
+ */
+LibTrajJerkPlan_Status_e LibTrajJerkVelocityStep(LibTraj_Output_s *state, const LibTrajJerkVelocityLimits_s *limits, float target_velocity, float dt);
+
 /*============================================
  *              接口
  *============================================*/
@@ -70,8 +85,8 @@ typedef struct
  *       唯一例外是 ERR_INTERNAL（内部自校验失败，理论上不出现），此时 traj 被清空。
  * @note 成功时 traj 一定**非空**（哪怕"原地不动"也会给一个零时长的段），
  *       所以调用方可以直接 LibTrajStep 拿到正确的参考位置，不必先判空。
- * @note 计算量：约 100 次闭式剖面求解（几百 flop），适合"目标变化时才调"，
- *       不要每个控制周期都调。
+ * @note 两端静止时优先解析求峰速；一般边界需搜索候选，仅在目标变化时规划。
+ *       每拍变化的速度指令使用 LibTrajJerkVelocityStep。
  */
 LibTrajJerkPlan_Status_e LibTrajJerkPlan(LibTraj_Traj_s *traj, const LibTrajJerkPlan_Request_s *req);
 

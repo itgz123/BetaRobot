@@ -1,8 +1,8 @@
 # 控制库接入约定
 
-`lib_control.h` 是总入口，也可继续按需包含各模块头文件。模块仍独立编译，无需同时开启。输入处理包括 `signal/input/input_map`，授权与保护包括 `arbiter/interlock/rearm/constraint/fault`，行为与参考生成包括 `sequence/behavior/planner`。
+`lib_control.h` 是总入口，也可继续按需包含各模块头文件。模块仍独立编译，无需同时开启。输入处理包括 `signal/input/input_map`，授权与保护包括 `arbiter/interlock/rearm/constraint/fault`，行为控制包括 `sequence/behavior`。单轴参考轨迹由 `lib_traj/lib_traj_jerk` 生成。
 
-固件中在车型 `app_cfg.h` 打开 `LIB_<大写模块名>_USED`。PC 单独编译时包含 `lib/lib_control` 和 `lib/lib_math` 两个头文件目录，并定义相应的 `LIB_*_STANDALONE`。`lib_planner` 是已有 `drv_planner` 的必需核心，始终编译。`lib_input`、`lib_fault` 同时编入 `lib_signal.c`，无需额外开启其宏。
+固件中在车型 `app_cfg.h` 打开 `LIB_<大写模块名>_USED`。PC 单独编译时包含 `lib/lib_control` 和 `lib/lib_math` 两个头文件目录，并定义相应的 `LIB_*_STANDALONE`。`lib_input`、`lib_fault` 同时编入 `lib_signal.c`，无需额外开启其宏。
 
 在仓库根目录执行 `bash lib/tools/test_control.sh` 可运行全部控制模块和单轴 PID 测试，也可追加模块名（例如 `input fault` 或 `axis_pid_lite`）。每个 `tools/test_*.c` 都包含完整调用示例。
 
@@ -20,4 +20,3 @@
 | `lib_fault` | 每个故障一个实例。`active` 是滤波值，`blocked` 包含锁存，进入/退出按 blocked 计算。ACK 要求故障消失后看到低再看到高；LATCH 只可显式重新初始化。 |
 | `lib_sequence` | Start 后第一拍 enter，每拍最多完成一步；超时（非零且达到期限）优先于 update，再判失败、完成。正常完成调用 exit，异常仅对已进入步骤调用 cancel。终态需 Reset 后再 Start。 |
 | `lib_behavior` | 无递归记忆型行为树。先序数组，parent 为父下标，根填 0，span 为含自身的子树长度。每拍只 tick 一个叶子；顺序节点成功继续，选择节点失败继续。RUNNING 下拍续跑，Reset 取消运行叶子，终态下次从根开始。安全条件每拍在树外判断。 |
-| `lib_planner` | 单轴开环位置积分，有限增益计算加速度，支持机械限位、环绕、连续，首次、失效恢复或 seed 从实测位置开始，积分步长上限 50 ms。依赖 `lib_math_angle.h`，旧驱动只补时间。 |

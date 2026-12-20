@@ -88,35 +88,20 @@ static void f_Changing_Integration_Rate(PIDInstance *pid)
  */
 static void f_Integral_Limit(PIDInstance *pid)
 {
-    float temp_i_out = pid->i_out + pid->i_term;
-    float temp_output = pid->p_out + temp_i_out + pid->d_out;
+    const float next_integral = Lib_Math_Clamp(pid->i_out + pid->i_term, -pid->integral_limit, pid->integral_limit);
+    pid->i_term = next_integral - pid->i_out;
 
     // 输出超限时，如果积分还在累积，则停止当前积分增量
     if (pid->config_mask & PID_ENABLE_OUTPUT_LIMIT)
     {
-        if (temp_output > pid->out_max || temp_output < pid->out_min)
+        const float next_output = pid->p_out + next_integral + pid->d_out + pid->feedforward_out;
+        if ((next_output > pid->out_max && pid->i_term > 0.0f) || (next_output < pid->out_min && pid->i_term < 0.0f))
         {
-            // 使用符号宏判断积分累积方向
-            int8_t i_sign = MATH_SIGN(pid->i_out);
-            int8_t term_sign = MATH_SIGN(pid->i_term);
-            if (i_sign == 0 || i_sign == term_sign)
-            {
-                pid->i_term = 0;
-            }
+            pid->i_term = 0.0f;
+            return;
         }
     }
-
-    // 积分限幅
-    if (temp_i_out > pid->integral_limit)
-    {
-        pid->i_term = 0;
-        pid->i_out = pid->integral_limit;
-    }
-    else if (temp_i_out < -pid->integral_limit)
-    {
-        pid->i_term = 0;
-        pid->i_out = -pid->integral_limit;
-    }
+    pid->i_out = next_integral;
 }
 
 /**
@@ -313,15 +298,6 @@ float LibPIDCalculate(PIDInstance *instance, float setpoint, float measure, floa
         f_Changing_Integration_Rate(instance);
     }
 
-    // 累加积分
-    instance->i_out += instance->i_term;
-
-    // 积分限幅
-    if (instance->config_mask & PID_ENABLE_INTEGRAL_LIMIT)
-    {
-        f_Integral_Limit(instance);
-    }
-
     // 6. 微分项
     if (instance->config_mask & PID_ENABLE_DERIVATIVE_ON_MEAS)
     {
@@ -340,6 +316,16 @@ float LibPIDCalculate(PIDInstance *instance, float setpoint, float measure, floa
 
     // 7. 前馈控制 (直接使用传入的前馈值，不需要前馈时传 0)
     instance->feedforward_out = feedforward;
+
+    // 积分限幅
+    if (instance->config_mask & PID_ENABLE_INTEGRAL_LIMIT)
+    {
+        f_Integral_Limit(instance);
+    }
+    else
+    {
+        instance->i_out += instance->i_term;
+    }
 
     // 8. 计算总输出
     instance->output = instance->p_out + instance->i_out + instance->d_out + instance->feedforward_out;

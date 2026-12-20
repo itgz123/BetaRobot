@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior planner pid axis_pid_lite lqr)
+modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior pid axis_pid_lite lqr)
 if (($#)); then modules=("$@"); fi
 for module in "${modules[@]}"; do
     name="lib_$module"

@@ -44,7 +44,7 @@ motor
 
 ##### 1. lib_control
 
-输入处理、仲裁、联锁、行为与单轴规划（`lib_planner`）
+输入处理、仲裁、联锁与行为控制；单轴规划见 `lib_traj/lib_traj_jerk`。
 
 ##### 2. lib_pid
 

@@ -21,7 +21,6 @@ set(MODULE_SOURCES
     drv_referee2026/link_video/referee2026_video.c
     drv_referee2026/link_none/referee2026_none.c
     drv_referee2026/link_radar/referee2026_radar.c
-    drv_planner/drv_planner.c
     drv_terminal_lite/drv_terminal_lite.c
     drv_buzzer_simple/drv_buzzer_simple.c
     # comm开始
@@ -61,7 +60,6 @@ set(MODULE_INCLUDE_DIRS
     drv_referee2026/link_video
     drv_referee2026/link_none
     drv_referee2026/link_radar
-    drv_planner
     drv_terminal_lite
     drv_buzzer_simple
     # comm开始

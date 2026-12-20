@@ -76,6 +76,7 @@
 
 #ifdef LIB_TRAJ_USED
 
+#include <float.h>
 #include <math.h>
 #include <stddef.h> /* NULL */
 
@@ -252,7 +253,7 @@ static void Jerk_ExtPhase(Jerk_Ext_s *e, float v, float a, float jerk, float t)
  * @param out     输出剖面
  * @return 1 成功；0 参数非法
  */
-static uint8_t JerkProfileSolve(float v_s, float a_s, float v_e, float A, float J, Jerk_Profile_s *out)
+static uint8_t JerkProfileTimes(float v_s, float a_s, float v_e, float A, float J, Jerk_Profile_s *out)
 {
     if (!(J > 0.0f) || !(A > 0.0f))
     {
@@ -304,14 +305,97 @@ static uint8_t JerkProfileSolve(float v_s, float a_s, float v_e, float A, float 
     out->t[0] = t1;
     out->t[1] = t2;
     out->t[2] = t3;
+    out->time = t1 + t2 + t3;
+    return Jerk_Finite(out->time);
+}
 
+static uint8_t JerkProfileSolve(float v_s, float a_s, float v_e, float A, float J, Jerk_Profile_s *out)
+{
+    if (!JerkProfileTimes(v_s, a_s, v_e, A, J, out))
+        return 0;
     float p = 0.0f, v = v_s, a = a_s;
     Jerk_Integrate(&p, &v, &a, out->j[0], out->t[0]);
     Jerk_Integrate(&p, &v, &a, out->j[1], out->t[1]);
     Jerk_Integrate(&p, &v, &a, out->j[2], out->t[2]);
     out->dp = p;
-    out->time = t1 + t2 + t3;
+    return Jerk_Finite(p);
+}
+
+static uint8_t JerkAdvanceVelocity(LibTraj_Output_s *state, const LibTrajJerkVelocityLimits_s *limits, float target, float dt)
+{
+    if (state->velocity == target && state->acceleration == 0.0f)
+    {
+        state->position += target * dt;
+        state->jerk = 0.0f;
+        state->finished = 1;
+        return 1;
+    }
+    Jerk_Profile_s profile;
+    if (!JerkProfileTimes(state->velocity, state->acceleration, target, limits->amax, limits->jmax, &profile))
+        return 0;
+    float remaining = dt;
+    state->finished = 0;
+    for (unsigned phase = 0; phase < 3; ++phase)
+    {
+        const float duration = profile.t[phase];
+        if (duration <= 0.0f)
+            continue;
+        state->jerk = profile.j[phase];
+        Jerk_Integrate(&state->position, &state->velocity, &state->acceleration, state->jerk, fminf(duration, remaining));
+        if (remaining < duration)
+            return 1;
+        remaining -= duration;
+    }
+    state->position += target * remaining;
+    state->velocity = target;
+    state->acceleration = 0.0f;
+    state->jerk = 0.0f;
+    state->finished = 1;
     return 1;
+}
+
+LibTrajJerkPlan_Status_e LibTrajJerkVelocityStep(LibTraj_Output_s *state, const LibTrajJerkVelocityLimits_s *limits, float target_velocity, float dt)
+{
+    if (state == NULL || limits == NULL || !isfinite(dt) || dt < 0.0f || !isfinite(target_velocity) || !isfinite(state->position) ||
+        !isfinite(state->velocity) || !isfinite(state->acceleration) || !isfinite(limits->vmax) || !isfinite(limits->amax) || !isfinite(limits->jmax) ||
+        limits->vmax <= 0.0f || limits->amax <= 0.0f || limits->jmax <= 0.0f)
+        return LIB_TRAJ_JERK_PLAN_ERR_PARAM;
+    const float lower = limits->position_min, upper = limits->position_max;
+    const int bounded = lower != 0.0f || upper != 0.0f;
+    if (bounded && (!isfinite(lower) || !isfinite(upper) || lower >= upper))
+        return LIB_TRAJ_JERK_PLAN_ERR_PARAM;
+    const float speed_cap = limits->vmax * (1.0f + JERK_REL_SLACK);
+    const float peak = state->velocity + state->acceleration * fabsf(state->acceleration) / (2.0f * limits->jmax);
+    if (fabsf(state->velocity) > speed_cap || fabsf(peak) > speed_cap || fabsf(state->acceleration) > limits->amax * (1.0f + JERK_REL_SLACK))
+        return LIB_TRAJ_JERK_PLAN_ERR_LIMIT;
+    const float target = fmaxf(-limits->vmax, fminf(limits->vmax, target_velocity));
+    LibTraj_Output_s next = *state;
+    if (!JerkAdvanceVelocity(&next, limits, target, dt))
+        return LIB_TRAJ_JERK_PLAN_ERR_INFEASIBLE;
+    if (bounded)
+    {
+        if (target != 0.0f)
+        {
+            Jerk_Profile_s brake;
+            if (!JerkProfileSolve(next.velocity, next.acceleration, 0.0f, limits->amax, limits->jmax, &brake))
+                return LIB_TRAJ_JERK_PLAN_ERR_INFEASIBLE;
+            const float stop = next.position + brake.dp;
+            const float margin = 4.0f * FLT_EPSILON * fmaxf(fabsf(lower), fabsf(upper));
+            if ((target > 0.0f && stop > upper - margin) || (target < 0.0f && stop < lower + margin))
+            {
+                next = *state;
+                if (!JerkAdvanceVelocity(&next, limits, 0.0f, dt))
+                    return LIB_TRAJ_JERK_PLAN_ERR_INFEASIBLE;
+                next.finished = 0;
+            }
+        }
+        if (next.position < lower || next.position > upper)
+            next = (LibTraj_Output_s){.position = next.position < lower ? lower : upper};
+    }
+    if (!isfinite(next.position) || !isfinite(next.velocity) || !isfinite(next.acceleration))
+        return LIB_TRAJ_JERK_PLAN_ERR_INFEASIBLE;
+    *state = next;
+    return LIB_TRAJ_JERK_PLAN_OK;
 }
 
 /** @brief 把剖面的极值并进累计器（剖面内 p 是局部量，不参与限幅） */
@@ -521,6 +605,20 @@ static void Jerk_Try(float v0, float a0, float v1, float a1, float dp, float A, 
  */
 static uint8_t JerkScan(float v0, float a0, float v1, float a1, float dp, float A, float J, float V, Jerk_Junction_s *best)
 {
+    if (v0 == 0.0f && a0 == 0.0f && v1 == 0.0f && a1 == 0.0f)
+    {
+        const float ramp = A / J;
+        float peak;
+        if (dp <= 2.0f * A * ramp * ramp)
+        {
+            const float duration = cbrtf(dp / (2.0f * J));
+            peak = J * duration * duration;
+        }
+        else
+            peak = 2.0f * dp / (sqrtf(ramp * ramp + 4.0f * dp / A) + ramp);
+        if (JerkJunctionSolve(v0, a0, v1, a1, dp, A, J, fminf(peak, V), best) && JerkJunctionLimits(best, v0, a0, v1, a1, V, A, J))
+            return 1;
+    }
     uint8_t found = 0;
     float best_time = 0.0f;
     float best_vc = 0.0f;
@@ -746,7 +844,7 @@ LibTrajJerkPlan_Status_e LibTrajJerkPlan(LibTraj_Traj_s *traj, const LibTrajJerk
     {
         return LIB_TRAJ_JERK_PLAN_ERR_PARAM;
     }
-    if (!(req->vmax > 0.0f) || !(req->amax > 0.0f) || !(req->jmax > 0.0f))
+    if (!isfinite(req->vmax) || !isfinite(req->amax) || !isfinite(req->jmax) || !(req->vmax > 0.0f) || !(req->amax > 0.0f) || !(req->jmax > 0.0f))
     {
         return LIB_TRAJ_JERK_PLAN_ERR_PARAM;
     }
@@ -779,7 +877,7 @@ LibTrajJerkPlan_Status_e LibTrajJerkPlan(LibTraj_Traj_s *traj, const LibTrajJerk
     const float nv1 = dir * v1, na1 = dir * a1;
 
     /* 原地不动（六边界全等）：给一个零时长段，保证 traj 非空、输出就是 p0 */
-    if (fabsf(dp) <= Jerk_TolP(0.0f, nv0, nv1) && fabsf(nv1 - nv0) <= Jerk_TolV(nv0, nv1, V) && fabsf(na1 - na0) <= Jerk_TolA(na0, na1, A))
+    if (dp == 0.0f && nv1 == nv0 && na1 == na0)
     {
         LibTraj_Seg_s seg;
         LibTrajSegMakeConstJerk(&seg, req->p0, v0, a0, 0.0f, 0.0f);
@@ -809,7 +907,8 @@ LibTrajJerkPlan_Status_e LibTrajJerkPlan(LibTraj_Traj_s *traj, const LibTrajJerk
     /* 候选 2：先停再走（安全网），按"可行且更短"择优 */
     Jerk_Cand_s c2;
     float t2;
-    if (JerkStopAndGo(nv0, na0, nv1, na1, dp, A, J, V, &c2) && JerkValidate(&c2, nv0, na0, dp, nv1, na1, V, A, J, &t2))
+    const int at_rest = v0 == 0.0f && a0 == 0.0f && v1 == 0.0f && a1 == 0.0f;
+    if ((!have_cand || !at_rest) && JerkStopAndGo(nv0, na0, nv1, na1, dp, A, J, V, &c2) && JerkValidate(&c2, nv0, na0, dp, nv1, na1, V, A, J, &t2))
     {
         if (!have_cand || t2 < cand_time)
         {
