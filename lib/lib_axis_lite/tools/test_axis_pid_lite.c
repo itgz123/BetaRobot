@@ -144,8 +144,115 @@ static void TestModes(void)
     assert(AxisPidLiteInit(&axis, &config) == -1);
 }
 
+/** @brief 验证重力相位按输出侧实测角计算、常量偏置不随角度变化，等待时也生效。 */
+static void TestGravityModel(void)
+{
+    AxisPidLiteInstance axis;
+    const AxisPidLite_Init_Config_s config = {
+        .stage = AXIS_LITE_STAGE_FIXED_TORQUE,
+        .delay_ms = 500,
+        .params = {.gear_ratio = 2.0f, .gravity = 1.2f, .gravity_offset = 0.3f, .torque_bias = -0.2f},
+    };
+    AxisLiteState_s state = {.position = 0.6f};
+    const AxisLiteRef_s ref = {.position = -1.0f};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 0.5f);
+    state.position += M_PI;
+    now_us += 500000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), -0.1f);
+}
+
+/** @brief 验证正反向 tanh 只平滑库仑项、零速无补偿，速度尺度为零时取符号极限。 */
+static void TestFriction(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .stage = AXIS_LITE_STAGE_NORMAL,
+        .params = {.friction_speed_deadband = 0.2f,
+                   .friction_coulomb_pos = 0.3f,
+                   .friction_coulomb_neg = 0.4f,
+                   .friction_viscous_pos = 0.1f,
+                   .friction_viscous_neg = 0.2f},
+    };
+    const AxisLiteState_s state = {.speed = -2.0f};
+    AxisLiteRef_s ref = {.speed = 0.1f};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 0.3f * tanhf(0.5f) + 0.01f);
+    ref.speed = -0.1f;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), -0.4f * tanhf(0.5f) - 0.02f);
+    ref.speed = 0.0f;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 0.0f);
+    config.params.friction_speed_deadband = 0.0f;
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    ref.speed = -0.1f;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), -0.42f);
+}
+
+/** @brief NORMAL 按恒 jerk 外推，TUNE 按正弦相位提前；两者的反馈目标仍取当前拍。 */
+static void TestFeedforwardDelay(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .stage = AXIS_LITE_STAGE_NORMAL,
+        .params = {.feedforward_delay_s = 0.01f, .inertia = 0.5f, .friction_viscous_pos = 1.0f},
+        .pos_pid.kp = 2.0f,
+        .vel_pid.kp = 3.0f,
+    };
+    const AxisLiteState_s state = {0};
+    AxisLiteRef_s ref = {.position = 0.25f, .speed = 1.0f, .acceleration = 2.0f, .jerk = 100.0f};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 3.0f * 1.5f + 1.5f + 1.025f);
+    CheckNear(axis.vel_pid.error, 1.5f);
+    ref.jerk = 0.0f;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 3.0f * 1.5f + 1.0f + 1.02f);
+
+    config.stage = AXIS_LITE_STAGE_TUNE;
+    config.sine_params = (SineParam_s){.freq = 1.0f, .amplitude = 0.5f};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    AxisPidLiteCalculate(&axis, &state, &ref);
+    CheckNear(axis.vel_pid.error, M_PI);
+    CheckNear(axis.params.friction_ff, M_PI * cosf(M_2PI * 0.01f));
+    CheckNear(axis.params.inertia_ff, -M_PI * M_PI * sinf(M_2PI * 0.01f));
+}
+
+/** @brief 验证直流力矩不衰减、中心频率衰减 20 dB、失能复位和奈奎斯特频率校验。 */
+static void TestTorqueNotch(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .stage = AXIS_LITE_STAGE_NORMAL,
+        .params = {.gravity = 0.5f, .inertia = 1.0f},
+        .notch = {.sample_hz = 500.0f, .frequency_hz = 50.0f, .quality = 4.0f, .depth_db = 20.0f},
+    };
+    const AxisLiteState_s state = {0};
+    AxisLiteRef_s ref = {0};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 0.5f);
+    for (int step = 0; step < 300; ++step)
+    {
+        now_us += 2000;
+        ref.acceleration = sinf(M_2PI * (float)(step % 10) / 10.0f);
+        const float torque = AxisPidLiteCalculate(&axis, &state, &ref);
+        if (step >= 250)
+            CheckNear(torque, 0.5f + 0.1f * ref.acceleration);
+    }
+    AxisPidLiteResetFeedback(&axis);
+    ref.acceleration = 1.0f;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 1.5f);
+    config.notch.frequency_hz = 250.0f;
+    assert(AxisPidLiteInit(&axis, &config) == -1);
+    config.notch.depth_db = 0.0f;
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    ref.acceleration = -1.0f;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), -0.5f);
+}
+
 int main(void)
 {
+    TestGravityModel();
+    TestFriction();
+    TestFeedforwardDelay();
+    TestTorqueNotch();
     TestParallelFeedback();
     TestIndependentIntegrals();
     TestTorqueLimit(AXIS_PID_LITE_CASCADE, 2.0f);

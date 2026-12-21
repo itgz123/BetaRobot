@@ -4,7 +4,7 @@
  * @author TRW
  * @date 2026-06-07
  *
- * @note 考虑：重力(实际位置)；惯量(参考加速度)；双向库伦摩擦(实际速度)；双向粘性摩擦(实际速度)。
+ * @note 重力使用实际位置，惯量和双向摩擦使用参考加速度、参考速度。
  *
  * @note axis lite 模块统一约定：只做控制律计算，不持有电机、不直接收发 CAN。
  *       反馈由 app 层读好后填进 AxisLiteState_s 传入，输出 setref 由 app 层交给 DrvXxxSetRef 下发。
@@ -51,16 +51,20 @@ typedef enum : uint8_t
 /*============================================
  *              轴参数结构体
  *============================================*/
+/** @brief 输出侧动力学参数及本拍各项前馈力矩。 */
 typedef struct
 {
     float gear_ratio;              // 减速比 (电机转速 / 输出转速)
-    float gravity;                 // 重力矩 (Nm)
+    float gravity;                 // 重力矩幅值 (Nm)
     float inertia;                 // 转动惯量 (kg·m²)
     float friction_coulomb_pos;    // 正向库仑摩擦 (Nm)
     float friction_coulomb_neg;    // 负向库仑摩擦 (Nm)
     float friction_viscous_pos;    // 正向粘性摩擦系数 (Nm·s/rad)
     float friction_viscous_neg;    // 负向粘性摩擦系数 (Nm·s/rad)
-    float friction_speed_deadband; // 摩擦前馈速度死区 (rad/s)：|speed| 小于该值时平滑衰减到 0，0=禁用
+    float friction_speed_deadband; // tanh 速度尺度 (rad/s)，0 取极限 sign(v)，不平滑
+    float gravity_offset;          // 重力相位 (rad)，重力矩 = gravity × cos(实测角 − gravity_offset) + torque_bias
+    float torque_bias;             // 重力模型常量偏置 (Nm)
+    float feedforward_delay_s;     // 执行器延迟 (s)，只提前惯量和摩擦前馈，0 不提前
     // 调试参数
     float gravity_ff;  // 重力前馈
     float inertia_ff;  // 惯量前馈
@@ -152,11 +156,13 @@ typedef struct
 /*============================================
  *              外部设定值结构体
  *============================================*/
+/** @brief 当前时刻的输出侧运动参考，jerk 仅用于短时前馈预测。 */
 typedef struct
 {
     float position;     // 外部位置设定 (rad)
     float speed;        // 外部速度设定 (rad/s)
     float acceleration; // 外部加速度设定 (rad/s²)
+    float jerk;         // 参考加加速度 (rad/s³)，没有规划值时填 0，按恒加速度预测
 } AxisLiteRef_s;
 
 #endif // !LIB_AXIS_LITE_DEF_H

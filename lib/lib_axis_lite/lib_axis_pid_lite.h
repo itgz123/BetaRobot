@@ -4,7 +4,8 @@
  * @author TRW
  * @date 2026-11-06
  *
- * @note total_ff = gravity * cos(pos) + inertia * ref_acc + friction(ref_vel)
+ * @note total_ff = gravity * cos(pos - gravity_offset) + torque_bias + inertia * ff_acc + friction(ff_vel)
+ *       延迟补偿只提前 ff_acc 和 ff_vel；可选陷波作用于合力矩，不改变 PID 设定值。
  *
  * @note 默认串级（AXIS_PID_LITE_CASCADE）：
  *       vel_set = POS_PID(ref_pos, pos, ref_vel)   // 位置环输出即速度设定值，前馈为设定速度
@@ -23,6 +24,7 @@
 
 #include "lib_pid.h"
 #include "lib_axis_lite_def.h"
+#include <stdbool.h>
 #include <stdint.h>
 #include "app_cfg.h"
 
@@ -59,10 +61,30 @@ typedef enum : uint8_t
 /*============================================
  *              实例结构体
  *============================================*/
+/** @brief 力矩二阶陷波器配置，depth_db 为 0 时旁路，不需要配置其他参数。 */
+typedef struct
+{
+    float sample_hz;    // 轴控调用频率 (Hz)
+    float frequency_hz; // 共振中心频率 (Hz)，低于采样频率的一半
+    float quality;      // 品质因数 Q，越大抑制频带越窄
+    float depth_db;     // 中心衰减量 (dB)，取正值
+} AxisNotchConfig_s;
+
+/** @brief 各轴独立的陷波系数和两级历史，b1 与 a1 相同，合并存储。 */
+typedef struct
+{
+    float b0, b1, b2, a2;
+    float delay1, delay2;
+    bool enabled;
+    bool seeded;
+} AxisNotch_s;
+
+/** @brief 单轴 PID 的参数、实验状态及控制历史。 */
 typedef struct
 {
     AxisLiteStage_e stage;                // 控制阶段
     AxisLiteParams_s params;              // 轴参数
+    AxisNotch_s notch;                    // 合力矩陷波
     ChirpParam_s chirp_params;            // 扫频参数
     SineParam_s sine_params;              // 正弦参数
     MultiSineParam_s multi_sine_params;   // 多正弦叠加参数
@@ -93,6 +115,7 @@ typedef struct
 /*============================================
  *              配置结构体
  *============================================*/
+/** @brief 单轴初始化配置，实验启动延时与执行器前馈延迟相互独立。 */
 typedef struct
 {
     AxisLiteStage_e stage;                // 控制阶段
@@ -122,6 +145,7 @@ typedef struct
     float error_normalize_range;    // 位置误差归一化范围 (rad)，0=不启用
     uint8_t error_normalize_enable; // 归一化使能
     AxisPidLiteMode_e mode;
+    AxisNotchConfig_s notch; // 合力矩陷波，默认旁路
 } AxisPidLite_Init_Config_s;
 
 /*============================================

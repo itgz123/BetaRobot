@@ -25,6 +25,45 @@ static inline uint8_t ClampVofaPidBase(uint16_t ch)
     return (ch > (uint16_t)(UINT8_MAX - 5u)) ? (uint8_t)(UINT8_MAX - 5u) : (uint8_t)ch;
 }
 
+/** @brief 在初始化时计算有限深度二阶陷波系数，检查量化后的极点稳定性。 */
+static bool InitNotch(AxisNotch_s *filter, const AxisNotchConfig_s *cfg)
+{
+    if (cfg->depth_db == 0.0f)
+        return true;
+    if (!Lib_Math_IsFinite(cfg->sample_hz) || !Lib_Math_IsFinite(cfg->frequency_hz) || !Lib_Math_IsFinite(cfg->quality) || !Lib_Math_IsFinite(cfg->depth_db) ||
+        cfg->frequency_hz <= 0.0f || cfg->frequency_hz >= 0.5f * cfg->sample_hz || cfg->quality <= 0.0f || cfg->depth_db < 0.0f)
+        return false;
+
+    const float omega = M_2PI * cfg->frequency_hz / cfg->sample_hz;
+    float sine, cosine;
+    Lib_Math_SinCos(omega, &sine, &cosine);
+    const float alpha = sine / (2.0f * cfg->quality);
+    const float beta = alpha * Lib_Math_Pow(10.0f, -cfg->depth_db / 20.0f);
+    filter->b0 = (1.0f + beta) / (1.0f + alpha);
+    filter->b1 = -2.0f * cosine / (1.0f + alpha);
+    filter->b2 = (1.0f - beta) / (1.0f + alpha);
+    filter->a2 = (1.0f - alpha) / (1.0f + alpha);
+    filter->enabled = Lib_Math_Fabs(filter->a2) < 1.0f && Lib_Math_Fabs(filter->b1) < 1.0f + filter->a2;
+    return filter->enabled;
+}
+
+/** @brief 过滤输出侧合力矩 (Nm)。首拍按恒定输入初始化，避免重力补偿产生启动瞬态。 */
+static float FilterTorque(AxisNotch_s *filter, float input)
+{
+    if (!filter->enabled)
+        return input;
+    if (!filter->seeded)
+    {
+        filter->delay1 = (1.0f - filter->b0) * input;
+        filter->delay2 = (filter->b2 - filter->a2) * input;
+        filter->seeded = true;
+    }
+    const float output = filter->b0 * input + filter->delay1;
+    filter->delay1 = filter->b1 * (input - output) + filter->delay2;
+    filter->delay2 = filter->b2 * input - filter->a2 * output;
+    return output;
+}
+
 int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_s *cfg)
 {
     if (inst == NULL || cfg == NULL || (cfg->mode != AXIS_PID_LITE_CASCADE && cfg->mode != AXIS_PID_LITE_PARALLEL))
@@ -33,6 +72,9 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
     }
 
     memset(inst, 0, sizeof(AxisPidLiteInstance));
+    if (!Lib_Math_IsFinite(cfg->params.gravity_offset) || !Lib_Math_IsFinite(cfg->params.torque_bias) || !Lib_Math_IsFinite(cfg->params.feedforward_delay_s) ||
+        cfg->params.feedforward_delay_s < 0.0f || !InitNotch(&inst->notch, &cfg->notch))
+        return -1;
     inst->stage = cfg->stage;
     inst->mode = cfg->mode;
     inst->delay_ms = cfg->delay_ms;
@@ -135,6 +177,18 @@ static inline float SafeGetRef(const float *ptr, float default_val)
     return Lib_Math_IsFinite(val) ? val : default_val;
 }
 
+/** @brief 按参考速度选取双向参数，摩擦力矩 = 库仑幅值 × tanh(v / 速度尺度) + 黏性系数 × v。 */
+static float CalcFriction(const AxisLiteParams_s *params, float speed)
+{
+    if (speed == 0.0f)
+        return 0.0f;
+    const float coulomb = speed > 0.0f ? params->friction_coulomb_pos : params->friction_coulomb_neg;
+    const float viscous = speed > 0.0f ? params->friction_viscous_pos : params->friction_viscous_neg;
+    const float width = params->friction_speed_deadband;
+    const float direction = width > 0.0f ? Lib_Math_Tanh(speed / width) : Lib_Math_CopySign(1.0f, speed);
+    return coulomb * direction + viscous * speed;
+}
+
 /**
  * @brief 计算惯量前馈和摩擦前馈，累加到总前馈
  * @param ref_acc 参考加速度 (rad/s²)，惯量前馈用
@@ -146,30 +200,7 @@ static inline void CalcFeedforward(AxisPidLiteInstance *inst, float ref_acc, flo
 {
     inst->params.inertia_ff = inst->params.inertia * ref_acc;
 
-    float friction = 0.0f;
-    if (ff_speed > 0.0f)
-    {
-        friction = inst->params.friction_viscous_pos * ff_speed + inst->params.friction_coulomb_pos;
-    }
-    else if (ff_speed < 0.0f)
-    {
-        friction = inst->params.friction_viscous_neg * ff_speed - inst->params.friction_coulomb_neg;
-    }
-
-    /* 零速附近的 Coulomb 项会在速度符号抖动时来回跳变，形成 ±Tc 的力矩方波；
-     * 速度反馈有噪声/基座振动时这等于负阻尼，会激起极限环（2026-11-23 qqq.csv：
-     * 静止时 5~20 Hz 抖动、摩擦前馈与 yaw_rate 同相）。死区内线性衰减到 0。 */
-    float deadband = inst->params.friction_speed_deadband;
-    if (deadband > 0.0f)
-    {
-        float abs_speed = Lib_Math_Fabs(ff_speed);
-        if (abs_speed < deadband)
-        {
-            friction *= abs_speed / deadband;
-        }
-    }
-
-    inst->params.friction_ff = friction;
+    inst->params.friction_ff = CalcFriction(&inst->params, ff_speed);
     inst->params.total_ff = inst->params.gravity_ff + inst->params.inertia_ff + inst->params.friction_ff;
     if (!Lib_Math_IsFinite(inst->params.total_ff))
     {
@@ -359,6 +390,7 @@ void AxisPidLiteResetFeedback(AxisPidLiteInstance *inst)
     LibPIDReset(&inst->vel_pid);
     inst->pid_seeded = 0;
     inst->calc_flag = 0;
+    inst->notch.seeded = false;
 }
 
 static float AxisGearRatio(const AxisPidLiteInstance *inst)
@@ -436,7 +468,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
     float angle = Lib_Math_IsFinite(angle_motor) ? angle_motor / gear : 0.0f; // 输出侧 rad
     float speed = Lib_Math_IsFinite(speed_motor) ? speed_motor / gear : 0.0f; // 输出侧 rad/s
 
-    inst->params.gravity_ff = inst->params.gravity * Lib_Math_Cos(angle); // Nm
+    inst->params.gravity_ff = inst->params.gravity * Lib_Math_Cos(angle - inst->params.gravity_offset) + inst->params.torque_bias;
 
     uint64_t now_us = DWT_GetTimeUs();
     float dt = CalcDt(inst, now_us); // s，首帧为 0
@@ -451,7 +483,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
     float ref_vel = 0.0f;
     float ref_acc = 0.0f;
     float output = 0.0f;
-    float setref = 0.0f;
+    const float preview = inst->params.feedforward_delay_s;
 
     if (inst->stage != AXIS_LITE_STAGE_NORMAL)
     {
@@ -467,8 +499,8 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         if (elapsed_us < delay_us)
         {
             // 延时中：仅重力前馈（gear 已在上方保护为合法值）
-            setref = inst->params.gravity_ff / gear;
-            goto vofa_output;
+            output = inst->params.gravity_ff;
+            goto torque_output;
         }
     }
 
@@ -584,7 +616,13 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         ref_vel = A * w * Lib_Math_Cos(w * t);      // rad/s
         ref_acc = -A * w * w * Lib_Math_Sin(w * t); // rad/s²
 
-        CalcFeedforward(inst, ref_acc, ref_vel);
+        if (preview > 0.0f)
+        {
+            const float phase = w * (t + preview);
+            CalcFeedforward(inst, -A * w * w * Lib_Math_Sin(phase), A * w * Lib_Math_Cos(phase));
+        }
+        else
+            CalcFeedforward(inst, ref_acc, ref_vel);
 
         output = CalcClosedLoop(inst, angle, speed, ref_pos, ref_vel, dt);
         break;
@@ -595,7 +633,9 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         ref_vel = SafeGetRef(&ref->speed, 0.0f);        // rad/s
         ref_acc = SafeGetRef(&ref->acceleration, 0.0f); // rad/s²
 
-        CalcFeedforward(inst, ref_acc, ref_vel);
+        /* NORMAL 只在短延迟内按当前规划段的恒 jerk 外推，不差分实测速度，也不提前 PID 目标。 */
+        const float delta_acc = preview > 0.0f ? SafeGetRef(&ref->jerk, 0.0f) * preview : 0.0f;
+        CalcFeedforward(inst, ref_acc + delta_acc, ref_vel + (ref_acc + 0.5f * delta_acc) * preview);
 
         output = CalcClosedLoop(inst, angle, speed, ref_pos, ref_vel, dt);
         break;
@@ -607,9 +647,8 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         break;
     }
 
-    setref = output / gear; // gear 已在上方保护为合法值
-
-vofa_output:
+torque_output:
+    const float setref = FilterTorque(&inst->notch, output) / gear;
     if (inst->vofa_enable & AXIS_PID_LITE_VOFA_BASE)
     {
         /* 起始通道 B = vofa_base_ch，多轴实例各自偏移，一帧即可发多轴数据 */
