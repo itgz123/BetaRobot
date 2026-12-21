@@ -4,8 +4,6 @@
  * @author TRW
  * @date 2026-06-07
  *
- * @note 考虑：重力(实际位置)；惯量(参考加速度)；双向库伦摩擦(实际速度)；双向粘性摩擦(实际速度)。
- *
  * @note axis lite 模块统一约定：只做控制律计算，不持有电机、不直接收发 CAN。
  *       反馈由 app 层读好后填进 AxisLiteState_s 传入，输出 setref 由 app 层交给 DrvXxxSetRef 下发。
  */
@@ -33,24 +31,51 @@ typedef struct
 /*============================================
  *              控制阶段枚举
  *============================================*/
+/**
+ * @brief Stage 表示这次要做什么，不是当前运行状态。每次使能只执行所选阶段，不会自动跳到下一项。
+ * @note 编号写入 VOFA I19，且阶段顺序用于判断启用哪些前馈和临时增益。不要随意重排。
+ *       运行进度看 AxisExperimentStatus_e，实际开了哪一层闭环看 AxisControlMode_e。
+ */
 typedef enum : uint8_t
 {
-    AXIS_LITE_STAGE_FIXED_TORQUE = 0,     // step1: 给定重力矩（计算重力矩，确定控制和反馈方向）
-    AXIS_LITE_STAGE_IDENTIFY,             // step2: 给定重力矩+变频正弦力矩（频域法辨识惯量、双向摩擦）
-    AXIS_LITE_STAGE_IDENTIFY_OLS,         // step3: 给定重力矩+多正弦力矩（时域正交可分离最小二乘法辨识惯量、双向摩擦）
-    AXIS_LITE_STAGE_IDENTIFY_SINE_SWEEP,  // step4: 给定重力矩+多正弦扫频（同一时间只有一个正弦，
-                                          //        如 5s@1Hz → 等待 1s → 5s@2Hz……逐频点激励，
-                                          //        与 IDENTIFY_OLS 的同时多频不同，便于逐频点看稳态/频响）
-    AXIS_LITE_STAGE_IDENTIFY_FRICTION_CV, // step5: 给定重力矩+恒速闭环（匀速辨识摩擦，取稳态段拟合库仑+粘性摩擦；
-                                          //        限位模式在上下限之间往返扫，wrap 模式正向扫多圈再反向扫多圈）
-    // step6的闭环设定值给正弦加速度和微分速度和位置；step7的闭环设定值给实际设定值。
-    AXIS_LITE_STAGE_TUNE,   // step6: 给定重力矩+惯量力矩+摩擦力矩+闭环力矩（调闭环参数）
-    AXIS_LITE_STAGE_NORMAL, // step7: 给定重力矩+惯量力矩+摩擦力矩+闭环力矩（正常控制）
+    AXIS_LITE_STAGE_FEEDBACK_CHECK = 1, ///< 01 反馈检查：始终零力矩，手动移动看反馈，也用于非被测轴
+    AXIS_LITE_STAGE_TORQUE_CHECK,       ///< 02 力矩判向：仅发一次 pulse_first，不补重力、不闭环
+    AXIS_LITE_STAGE_GRAVITY_COARSE,     ///< 03 粗重力：使能首拍起持续按实测角补重力，不等待、不闭环
+    AXIS_LITE_STAGE_VELOCITY_COARSE = 6, ///< 06 基础速度环：跟踪 Jerk 轨迹的速度，不闭位置环
+    AXIS_LITE_STAGE_POSITION_COARSE,    ///< 07 基础位置环：串级跟踪小行程往返轨迹
+    AXIS_LITE_STAGE_GRAVITY_FINE,       ///< 08 精重力：速度环低速往返，比较同角度正反向力矩
+    AXIS_LITE_STAGE_FRICTION_FINE,      ///< 09 摩擦：多档速度往返，不叠加待辨识的摩擦补偿
+    AXIS_LITE_STAGE_INERTIA_FINE,       ///< 10 精惯量：位置跟踪，保留摩擦，关闭惯量前馈
+    AXIS_LITE_STAGE_RESONANCE,          ///< 11 共振：闭环保持位置并注入连续扫频力矩
+    AXIS_LITE_STAGE_ACTUATOR,           ///< 12 执行器：闭环保持位置并逐个频点注入正弦力矩
+    AXIS_LITE_STAGE_FEEDFORWARD_CHECK,  ///< 13 前馈验证：正弦参考只驱动模型，无闭环纠偏
+    AXIS_LITE_STAGE_VELOCITY_TUNE,      ///< 14 正式速度环：Jerk 或正弦速度参考，启用完整模型
+    AXIS_LITE_STAGE_POSITION_TUNE,      ///< 15 正式位置环：正弦跟踪，比较 PID 和 LQR/LQI
+    AXIS_LITE_STAGE_MOTION_LIMIT,       ///< 16 运动能力：逐档提高规划速度、加速度和 jerk，不撞限位寻零
+    AXIS_LITE_STAGE_BENCHMARK,          ///< 17 基准测试：按固定约束重复往返，比较跟踪效果
+    AXIS_LITE_STAGE_NORMAL,             ///< 18 正常控制：直接读取 app 参考，无实验等待或内部激励
 } AxisLiteStage_e;
+
+/** @brief 04、05 已停用，保留 VOFA 编号空缺，避免旧录波被解释为其他阶段。 */
+#define AXIS_LITE_STAGE_VALID(stage) \
+    (((stage) >= AXIS_LITE_STAGE_FEEDBACK_CHECK && (stage) <= AXIS_LITE_STAGE_GRAVITY_COARSE) || \
+     ((stage) >= AXIS_LITE_STAGE_VELOCITY_COARSE && (stage) <= AXIS_LITE_STAGE_NORMAL))
 
 /*============================================
  *              轴参数结构体
  *============================================*/
+/** @brief 库仑项在零速附近的过渡方式；NONE 同时关闭库仑和黏性补偿。 */
+typedef enum : uint8_t
+{
+    AXIS_FRICTION_LINEAR, ///< 分段线性，超过过渡带后取全幅；带宽为 0 时直接取符号
+    AXIS_FRICTION_TANH,   ///< 双曲正切平滑过零，过渡带宽必须大于 0
+    AXIS_FRICTION_NONE,
+} AxisFrictionMode_e;
+
+/**
+ * @brief 输出侧物理模型及本拍前馈结果。辨识后填写模型参数，四个 *_ff 由 AxisLiteStep 每拍更新。
+ * @note 正、反向库仑参数填幅值；补偿方向由参考速度决定。每个轴独占一份，不能共享运行结果。
+ */
 typedef struct
 {
     float gear_ratio;              // 减速比 (电机转速 / 输出转速)
@@ -60,17 +85,21 @@ typedef struct
     float friction_coulomb_neg;    // 负向库仑摩擦 (Nm)
     float friction_viscous_pos;    // 正向粘性摩擦系数 (Nm·s/rad)
     float friction_viscous_neg;    // 负向粘性摩擦系数 (Nm·s/rad)
-    float friction_speed_deadband; // 摩擦前馈速度死区 (rad/s)：|speed| 小于该值时平滑衰减到 0，0=禁用
-    // 调试参数
+    float friction_speed_deadband; // 库仑项过渡速度 (rad/s)，不改变黏性项；关闭摩擦请用 NONE
+    // 运行结果，单位均为输出侧 Nm，不含闭环纠偏或实验注入
     float gravity_ff;  // 重力前馈
     float inertia_ff;  // 惯量前馈
     float friction_ff; // 摩擦前馈
     float total_ff;    // 总前馈
+    float gravity_offset;             // 重力相位偏置 (rad)：gravity × cos(angle − gravity_offset)
+    float torque_bias;                // 重力模型的恒定偏置 (Nm)，关闭重力时一并关闭
+    AxisFrictionMode_e friction_mode;  // 选择线性、tanh 或完全关闭
 } AxisLiteParams_s;
 
 /*============================================
  *              扫频参数结构体
  *============================================*/
+/** @brief 连续线性扫频力矩。频率从起点连续变化到终点，终止幅值填 0 表示保持起始幅值。 */
 typedef struct
 {
     float start_freq;      // 起始频率 (Hz)
@@ -83,6 +112,7 @@ typedef struct
 /*============================================
  *              正弦参数结构体
  *============================================*/
+/** @brief 位置正弦参考 q=q₀+A(1−cos(2πft))，从静止起步，向正方向最多移动 2A。 */
 typedef struct
 {
     float freq;      // 频率 (Hz)
@@ -99,6 +129,7 @@ typedef struct
  * num_freqs 增加不额外消耗算力。
  *============================================*/
 
+/** @brief 同时叠加多个谐波的力矩激励。amplitude 是单频幅值，不是合成波峰值。 */
 typedef struct
 {
     float amplitude;   // 统一振幅 (Nm)，所有频率等幅
@@ -107,18 +138,10 @@ typedef struct
 } MultiSineParam_s;
 
 /*============================================
- *              多正弦扫频参数结构体
+ *              逐频单音扫频参数结构体
  *
- * 用于 AXIS_LITE_STAGE_IDENTIFY_SINE_SWEEP：逐频点单音激励，
- * **同一时间只有一个正弦**（与 MultiSineParam_s 的同时多频叠加不同），
- * 便于逐频点观察稳态响应、逐点计算频响。
- *
- * 时序：第 i 个频点先输出 duration 秒正弦（初相 0，频率 f_i），
- *       再等待 interval 秒让系统稳定，然后切到下一频点；一轮结束后循环。
- *       f_i = start_freq + i * freq_step (i = 0 .. num_freqs-1)
- * 例如 start_freq=1, freq_step=1, num_freqs=3, duration=5, interval=1：
- *       5s@1Hz → 等 1s → 5s@2Hz → 等 1s → 5s@3Hz → 循环。
  *============================================*/
+/** @brief 每次只发一个频率的正弦力矩，停 interval 秒后换频；与多正弦同时叠加不同。 */
 typedef struct
 {
     float start_freq;  // 起始频率 (Hz)
@@ -130,28 +153,9 @@ typedef struct
 } SineSweepParam_s;
 
 /*============================================
- *              匀速摩擦辨识参数结构体
- *
- * 用于 AXIS_LITE_STAGE_IDENTIFY_FRICTION_CV：速度环跟踪 ±speed，
- * 稳态段（加速度≈0）的力矩减去重力后即为摩擦，用于拟合库仑+粘性摩擦。
- * - 限位模式 (wrap_mode=0)：在下限 limit_min 与上限 limit_max 之间往返，
- *   到达换向阈值后反向；阈值应留好速度环的减速余量（略小于机械限位）。
- * - wrap 模式 (wrap_mode=1)：正向连续转 turns 圈后反向，再反向连续转 turns 圈，
- *   循环往复；适用于可多圈旋转的关节。
- * 到达换向点后立即反向，速度环会经历一次暂态，辨识时只取稳态段。
- *============================================*/
-typedef struct
-{
-    float speed;       // 匀速幅值 (rad/s，输出侧)，取正，方向由状态机决定
-    float limit_min;   // 限位模式：反向（负向）换向阈值 (rad，输出侧)
-    float limit_max;   // 限位模式：正向换向阈值 (rad，输出侧)
-    float turns;       // wrap 模式：单方向圈数，<=0 时不换向
-    uint8_t wrap_mode; // 0=限位模式，1=wrap 模式
-} FrictionCvParam_s;
-
-/*============================================
  *              外部设定值结构体
  *============================================*/
+/** @brief 输出侧同一时刻的位置、速度和加速度参考。NORMAL 由 app 提供，实验阶段由轴内生成。 */
 typedef struct
 {
     float position;     // 外部位置设定 (rad)

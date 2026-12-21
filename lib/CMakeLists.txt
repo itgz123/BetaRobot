@@ -2,7 +2,15 @@
 # 卡尔曼族统一挂在 lib_kf/ 下：lib_kf_core.h 是共用的代数内核；
 # 当前固件只使用 lib_ekf / lib_eskf，lib_lkf 保留为 PC 算法库、不参与本构建。
 set(MODULE_SOURCES
+    # 单轴控制：PID/LQR 共用模型、激励、阶段和限幅；旧 DWT/VOFA 接口单独放在 pid_compat。
     lib_axis_lite/lib_axis_pid_lite.c
+    lib_axis_lite/lib_axis_lite.c
+    lib_axis_lite/lib_axis_model.c
+    lib_axis_lite/lib_axis_wave.c
+    lib_axis_lite/lib_axis_experiment.c
+    lib_axis_lite/lib_axis_lqr_lite.c
+    lib_axis_lite/lib_axis_stages.c
+    lib_axis_lite/lib_axis_pid_compat.c
     lib_chassis/lib_chassis.c
     lib_chassis_eskf/lib_chassis_eskf.c
     lib_ipm/lib_ipm.c

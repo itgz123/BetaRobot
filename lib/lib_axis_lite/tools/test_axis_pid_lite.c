@@ -1,28 +1,36 @@
+/** @file test_axis_pid_lite.c
+ *  @brief 用模拟时钟和遥测通道验证旧 Calculate 接口、两种 PID 连接方式与饱和恢复。
+ */
 #include "lib_axis_pid_lite.h"
 #include "lib_math_scalar.h"
 #include "bsp_dwt.h"
 #include "drv_vofa.h"
 #include <assert.h>
+#include <stddef.h>
 
 static uint64_t now_us;
 static float channels[VOFA_CHANNELS + 1];
 
+/** @brief 替代硬件 DWT，返回测试用例手动推进的微秒时间。 */
 uint64_t DWT_GetTimeUs(void)
 {
     return now_us;
 }
 
+/** @brief 替代串口输出，把旧接口写入的通道值保存在内存中，同时检查通道越界。 */
 void VofaSetChannel(uint8_t channel, float value)
 {
     assert(channel > 0 && channel <= VOFA_CHANNELS);
     channels[channel] = value;
 }
 
+/** @brief 以 1e−5 绝对误差检查浮点结果。 */
 static void CheckNear(float actual, float expected)
 {
     assert(Lib_Math_Fabs(actual - expected) < 1e-5f);
 }
 
+/** @brief 验证并联位置和速度支路独立求力矩、前馈只加一次，以及跨圈误差和 VOFA 映射。 */
 static void TestParallelFeedback(void)
 {
     AxisPidLiteInstance axis;
@@ -53,6 +61,7 @@ static void TestParallelFeedback(void)
     CheckNear(torque, (3.0f * 0.2f + 6.0f + axis.params.total_ff) / 2.0f);
 }
 
+/** @brief 人为制造长拍间隔和非有限积分，检查两环独立积分、dt 钳位及异常复位。 */
 static void TestIndependentIntegrals(void)
 {
     AxisPidLiteInstance axis;
@@ -81,6 +90,7 @@ static void TestIndependentIntegrals(void)
     CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), -0.002f);
 }
 
+/** @brief 在指定 PID 连接方式和有符号减速比下，验证电机侧限幅、轴侧积分反算及重新使能首拍。 */
 static void TestTorqueLimit(AxisPidLiteMode_e mode, float gear)
 {
     AxisPidLiteInstance axis;
@@ -114,6 +124,7 @@ static void TestTorqueLimit(AxisPidLiteMode_e mode, float gear)
     assert(axis.vel_pid.dt == 0.0f && axis.vel_pid.i_out == 0.0f);
 }
 
+/** @brief 对比 NORMAL 外部参考与粗重力、正弦阶段的内部参考，并验证非法 PID 模式被拒绝。 */
 static void TestModes(void)
 {
     AxisPidLiteInstance axis;
@@ -129,21 +140,23 @@ static void TestModes(void)
     CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 3.0f * (4.0f * 0.5f + 2.0f - 1.0f) + 1.0f);
 
     config.mode = AXIS_PID_LITE_PARALLEL;
-    config.stage = AXIS_LITE_STAGE_IDENTIFY_FRICTION_CV;
-    config.friction_cv_params.speed = 2.0f;
+    config.stage = AXIS_LITE_STAGE_GRAVITY_COARSE;
+    config.experiment = (AxisStageConfig_s){.max_dt = 0.01f, .duration = 2, .motor_limit = 3, .levels = 1};
     assert(AxisPidLiteInit(&axis, &config) == 0);
-    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 4.0f);
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 1.0f);
     CheckNear(axis.pos_pid.output, 0.0f);
 
-    config.stage = AXIS_LITE_STAGE_TUNE;
-    config.sine_params.amplitude = 0.5f;
-    config.sine_params.freq = 1.0f;
+    config.stage = AXIS_LITE_STAGE_POSITION_TUNE;
+    config.experiment.sine = (SineParam_s){.amplitude = 0.1f, .freq = 1.0f};
+    config.experiment.cycles = 1;
     assert(AxisPidLiteInit(&axis, &config) == 0);
-    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 3.0f * (M_PI - 1.0f) + 1.0f);
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), -2.0f);
+    CheckNear(axis.axis.sample.ref.position, state.position);
     config.mode = (AxisPidLiteMode_e)99;
     assert(AxisPidLiteInit(&axis, &config) == -1);
 }
 
+/** @brief 兼容接口测试入口，分别覆盖正减速比串级与负减速比并联。 */
 int main(void)
 {
     TestParallelFeedback();
