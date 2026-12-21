@@ -1,6 +1,6 @@
 /**
  * @file lib_axis_pid_lite.h
- * @brief 单轴 PID 控制接口，支持开环、纯速度环、位置速度串级和并联控制。
+ * @brief 单轴控制接口，支持开环、纯速度环、串级与并联 PID、LQR 和 LQI。
  * @author TRW
  * @date 2026-11-06
  *
@@ -14,6 +14,8 @@
  *       output = POS_PID(ref_pos, pos, 0) + VEL_PID(ref_vel, vel, 0) + total_ff
  *       两支路只开启 P，pos_pid.kp = 原 kp、vel_pid.kp = 原 kd 时等价于 MIT。
  *       每支路的限幅仅约束自身，不限制相加后的总力矩。dt 由 DWT 测量，首帧为 0，可用 dt_max 钳位。
+ * @note LQR / LQI：以实际值减参考值为误差，output = total_ff - K·[位置误差, 速度误差, 位置误差积分]。
+ *       LQR 不含第三项；LQI 用配置的标称周期更新积分。加速度仅参与惯量前馈。
  *
  * @note 本文件轻量封装，不依赖 motor：
  *       Calculate 接收 AxisLiteState_s 反馈、计算并返回 setref，由 app 层手动调用 motor.set_ref 设置力矩。
@@ -30,6 +32,8 @@
 
 /**
  * @brief 初始化轴控制实例
+ * @warning LQR/LQI 仅在此处由惯量、采样周期和 Q/R 迭代求 K，可能耗时数千轮，不能在实时循环中反复初始化。
+ * @note 失能只调用 AxisPidLiteResetFeedback，不重算 K。LQR/LQI 实例内部持有指向自身的指针，初始化后不可按值搬移。
  * @param inst 实例指针
  * @param cfg 配置结构体指针（只读）
  * @return 0: 成功, -1: 失败
@@ -40,11 +44,11 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
 void AxisPidLiteResetFeedback(AxisPidLiteInstance *inst);
 
 /**
- * @brief 限制电机侧请求力矩，饱和时将限幅差换算到输出侧，修正速度环积分。
+ * @brief 限制电机侧请求力矩，饱和时修正速度 PID 积分或撤回加剧饱和的 LQI 位置积分增量。
  * @param inst 单轴控制实例
  * @param requested AxisPidLiteCalculate 返回的电机侧请求力矩 (Nm)
  * @param motor_limit 电机侧力矩绝对值上限 (Nm)
- * @param backcalc_gain 反算增益 (1/s)，为 0 时仅撤回加剧饱和的本拍积分
+ * @param backcalc_gain 速度 PID 反算增益 (1/s)，LQI 只做条件积分，不使用此参数
  * @return 限幅后的电机侧力矩 (Nm)
  */
 float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float motor_limit, float backcalc_gain);
@@ -77,9 +81,9 @@ float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float m
  *       B+7:  inertia_ff     — 惯量前馈 (Nm)
  *       B+8:  friction_ff    — 摩擦前馈，不含附加力矩 (Nm)
  *
- *       CH(B+9)~CH(B+10): PID 输出
- *       B+9:  pos_pid_out    — 串级为速度设定值 (rad/s)，并联为位置支路力矩 (Nm)
- *       B+10: vel_pid_out    — 速度环输出 (Nm)
+ *       CH(B+9)~CH(B+10): 闭环输出
+ *       B+9:  串级为速度设定值 (rad/s)，并联为位置支路力矩 (Nm)，LQI 为积分力矩 (Nm)，LQR 为 0
+ *       B+10: 速度 PID 输出或 LQR/LQI 总反馈力矩 (Nm)，状态反馈包含积分项但不含模型前馈
  *
  *       CH(B+11): setref，App 限幅前的电机侧请求力矩 (Nm)
  *

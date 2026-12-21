@@ -1,6 +1,6 @@
 /**
  * @file lib_axis_pid_lite.c
- * @brief 轻量级单轴关节控制驱动模块实现（位置 + 速度串级或并联双 PID）
+ * @brief 单轴控制：PID、LQR 和 LQI 共用激励、动力学前馈、陷波及最终限幅。
  * @author TRW
  * @date 2026-11-06
  */
@@ -76,10 +76,60 @@ static bool PlanJerkLeg(LibTraj_Traj_s *plan, const AxisLiteJerkParam_s *motion,
 }
 #endif
 
-/** @brief 保存三项独立配置，检查速度表，预计算两个固定端点之间的轨迹。 */
+#ifdef LIB_LQR_USED
+/**
+ * @brief 按 J·θ'' = τ 的零阶保持离散模型求本轴 K。LQI 由 lib_lqr 增广位置误差积分。
+ * @warning Riccati 求解可能迭代数千轮，只允许在非实时初始化时调用，不在使能、复位或控制周期内重算。
+ */
+static bool InitLqr(AxisLiteLqr_s *axis, const AxisPidLite_Init_Config_s *cfg)
+{
+    const AxisLiteLqrConfig_s *weights = &cfg->lqr;
+    const float dt = weights->sample_period_s;
+    const float inertia = cfg->params.inertia;
+    const bool integral = cfg->loop == AXIS_PID_LITE_LQI;
+    if (!Lib_Math_IsFinite(dt) || dt <= 0.0f || !Lib_Math_IsFinite(inertia) || inertia <= 0.0f)
+        return false;
+    if (integral && (weights->q_integral <= 0.0f || !Lib_Math_IsFinite(weights->integral_limit_nm) || weights->integral_limit_nm < 0.0f))
+        return false;
+
+    static const float position_map[] = {1.0f, 0.0f};
+    LibLqrConfig_s model = {.state_dim = 2, .input_dim = 1, .integral_dim = integral ? 1u : 0u, .dt = dt, .integral_map = position_map};
+    const float transition[] = {1.0f, dt, 0.0f, 1.0f};
+    const float input[] = {0.5f * dt * dt / inertia, dt / inertia};
+    const float weight[] = {weights->q_position, 0.0f, 0.0f, weights->q_speed};
+    const float augmented_weight[] = {weights->q_position, 0.0f, 0.0f, 0.0f, weights->q_speed, 0.0f, 0.0f, 0.0f, weights->q_integral};
+    const LibLqrDesign_s design = {.state_matrix = transition,
+                                   .input_matrix = input,
+                                   .state_weight = integral ? augmented_weight : weight,
+                                   .input_weight = &weights->r_torque,
+                                   .max_iterations = 50000,
+                                   .tolerance = 1e-11};
+    double workspace[LIB_LQR_SOLVER_SIZE(3, 1)];
+    if (LibLqrSolveGain(&model, &design, workspace, LIB_LQR_SOLVER_SIZE(3, 1), axis->gain, &axis->iterations) != LIB_LQR_OK)
+        return false;
+    if (integral && weights->integral_limit_nm > 0.0f)
+    {
+        if (axis->gain[2] == 0.0f)
+            return false;
+        axis->integral_limit_rad_s = weights->integral_limit_nm / Lib_Math_Fabs(axis->gain[2]);
+        model.integral_limit = &axis->integral_limit_rad_s;
+    }
+    return LibLqrInit(&axis->controller, &model, axis->gain, axis->storage, LIB_LQR_RUNTIME_SIZE(1, 1)) == LIB_LQR_OK;
+}
+
+/** @brief 清除 LQI 积分和上一拍观测量，保留本轴初始化时已求得的 K。 */
+static void ResetLqr(AxisLiteLqr_s *axis)
+{
+    LibLqrReset(&axis->controller);
+    axis->integral_before = 0.0f;
+    axis->feedback_torque = 0.0f;
+}
+#endif
+
+/** @brief 保存三项独立配置，仅初始化所选激励和闭环需要的轨迹或状态反馈增益。 */
 int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_s *cfg)
 {
-    if (inst == NULL || cfg == NULL || cfg->loop > AXIS_PID_LITE_OPEN || cfg->excitation > AXIS_LITE_EXC_JERK || (cfg->ff_mask & ~AXIS_LITE_FF_ALL))
+    if (inst == NULL || cfg == NULL || cfg->loop > AXIS_PID_LITE_LQI || cfg->excitation > AXIS_LITE_EXC_JERK || (cfg->ff_mask & ~AXIS_LITE_FF_ALL))
     {
         return -1;
     }
@@ -91,6 +141,15 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
     inst->ff_mask = cfg->ff_mask;
     inst->excitation = cfg->excitation;
     inst->loop = cfg->loop;
+    if (cfg->loop == AXIS_PID_LITE_LQR || cfg->loop == AXIS_PID_LITE_LQI)
+    {
+#ifdef LIB_LQR_USED
+        if (!InitLqr(&inst->lqr, cfg))
+            return -1;
+#else
+        return -1;
+#endif
+    }
     inst->pulse_params = cfg->pulse_params;
     inst->jerk_params = cfg->jerk_params;
     if (cfg->excitation == AXIS_LITE_EXC_JERK)
@@ -392,6 +451,9 @@ void AxisPidLiteResetFeedback(AxisPidLiteInstance *inst)
         return;
     LibPIDReset(&inst->pos_pid);
     LibPIDReset(&inst->vel_pid);
+#ifdef LIB_LQR_USED
+    ResetLqr(&inst->lqr);
+#endif
     inst->pid_seeded = 0;
     inst->calc_flag = 0;
     inst->init_flag = 0;
@@ -406,14 +468,27 @@ static float AxisGearRatio(const AxisPidLiteInstance *inst)
     return Lib_Math_IsFinite(gear) && gear != 0.0f ? gear : 1.0f;
 }
 
+/** @brief 按电机侧实际限幅结果进行抗饱和；LQI 只撤回会使饱和加重的位置积分增量。 */
 float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float motor_limit, float backcalc_gain)
 {
     if (inst == NULL || !Lib_Math_IsFinite(requested) || !Lib_Math_IsFinite(motor_limit) || motor_limit < 0.0f)
         return 0.0f;
     const float applied = Lib_Math_Clamp(requested, -motor_limit, motor_limit);
-    if (applied != requested && inst->pid_seeded && inst->loop != AXIS_PID_LITE_OPEN)
+    if (applied == requested)
+        return applied;
+    const float gear = AxisGearRatio(inst);
+#ifdef LIB_LQR_USED
+    if (inst->loop == AXIS_PID_LITE_LQI)
     {
-        const float gear = AxisGearRatio(inst);
+        AxisLiteLqr_s *axis = &inst->lqr;
+        const float delta_torque = -axis->gain[2] * (axis->storage[0] - axis->integral_before);
+        if ((requested - applied) * gear * delta_torque > 0.0f)
+            axis->storage[0] = axis->integral_before;
+        return applied;
+    }
+#endif
+    if (inst->pid_seeded && inst->loop != AXIS_PID_LITE_OPEN)
+    {
         LibPIDTrackSaturation(&inst->vel_pid, requested * gear, applied * gear, backcalc_gain);
     }
     return applied;
@@ -429,11 +504,37 @@ static float CalcVelocityTorque(AxisPidLiteInstance *inst, float vel_set, float 
     return LibPIDCalculate(&inst->vel_pid, vel_set, speed, inst->params.total_ff, dt);
 }
 
+#ifdef LIB_LQR_USED
+/** @brief 用当前拍位置、速度误差计算负反馈，环绕轴先取最短角差；仅 LQI 令 z[k+1] = z[k] + dt·位置误差。 */
+static float CalcLqrTorque(AxisPidLiteInstance *inst, float angle, float speed, float ref_pos, float ref_vel)
+{
+    AxisLiteLqr_s *axis = &inst->lqr;
+    float error[] = {angle - ref_pos, speed - ref_vel};
+    if ((inst->pos_pid.config_mask & PID_ENABLE_ERROR_NORMALIZE) && inst->pos_pid.error_normalize_range > 0.0f)
+    {
+        const float half = inst->pos_pid.error_normalize_range * 0.5f;
+        error[0] = Lib_Math_WrapAngle(error[0], -half, half);
+    }
+    axis->integral_before = inst->loop == AXIS_PID_LITE_LQI ? axis->storage[0] : 0.0f;
+    if (LibLqrCalculate(&axis->controller, error, NULL, NULL, &axis->feedback_torque) != LIB_LQR_OK ||
+        !Lib_Math_IsFinite(inst->params.total_ff + axis->feedback_torque))
+    {
+        ResetLqr(axis);
+        return inst->params.gravity_ff;
+    }
+    return inst->params.total_ff + axis->feedback_torque;
+}
+#endif
+
 /** @brief 按闭环类型叠加反馈，开环仅返回前馈；力矩激励在本函数外统一叠加。 */
 static float CalcClosedLoop(AxisPidLiteInstance *inst, float angle, float speed, float ref_pos, float ref_vel, float dt)
 {
     if (inst->loop == AXIS_PID_LITE_OPEN)
         return inst->params.total_ff;
+#ifdef LIB_LQR_USED
+    if (inst->loop == AXIS_PID_LITE_LQR || inst->loop == AXIS_PID_LITE_LQI)
+        return CalcLqrTorque(inst, angle, speed, ref_pos, ref_vel);
+#endif
 
     const bool parallel = inst->loop == AXIS_PID_LITE_PARALLEL;
     float pos_output = 0.0f;
@@ -643,9 +744,18 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         VofaSetChannel((uint8_t)(b + 6), inst->params.gravity_ff);  // 重力前馈 (Nm)
         VofaSetChannel((uint8_t)(b + 7), inst->params.inertia_ff);  // 惯量前馈 (Nm)
         VofaSetChannel((uint8_t)(b + 8), inst->params.friction_ff); // 摩擦前馈 (Nm)
-        /* B+9 ~ B+10: PID 输出 */
-        VofaSetChannel((uint8_t)(b + 9), inst->pos_pid.output);  // 串级速度 (rad/s) 或并联力矩 (Nm)
-        VofaSetChannel((uint8_t)(b + 10), inst->vel_pid.output); // 速度环输出 (Nm)
+        /* B+9 ~ B+10: PID 两环输出，或状态反馈的积分力矩与总反馈力矩。 */
+        float position_output = inst->pos_pid.output;
+        float velocity_output = inst->vel_pid.output;
+#ifdef LIB_LQR_USED
+        if (inst->loop == AXIS_PID_LITE_LQR || inst->loop == AXIS_PID_LITE_LQI)
+        {
+            position_output = -inst->lqr.gain[2] * inst->lqr.integral_before;
+            velocity_output = inst->lqr.feedback_torque;
+        }
+#endif
+        VofaSetChannel((uint8_t)(b + 9), position_output);
+        VofaSetChannel((uint8_t)(b + 10), velocity_output);
         /* B+11: 陷波后、App 限幅前的电机侧请求力矩 */
         VofaSetChannel((uint8_t)(b + 11), setref);
     }

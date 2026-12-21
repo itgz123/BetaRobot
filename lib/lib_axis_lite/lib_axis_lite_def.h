@@ -1,6 +1,6 @@
 /**
  * @file lib_axis_lite_def.h
- * @brief Axis Lite 的反馈、参考、激励、前馈及 PID 控制器配置与运行状态。
+ * @brief Axis Lite 的反馈、参考、激励、前馈及 PID、LQR、LQI 控制器配置与运行状态。
  * @author TRW
  * @date 2026-06-07
  *
@@ -16,6 +16,9 @@
 #include <stdint.h>
 #include "lib_pid.h"
 #include "app_cfg.h"
+#ifdef LIB_LQR_USED
+#include "lib_lqr.h"
+#endif
 #ifdef LIB_TRAJ_USED
 #include "lib_traj.h"
 #endif
@@ -69,7 +72,34 @@ typedef enum : uint8_t
     AXIS_PID_LITE_PARALLEL,    // 并联：位置环、速度环各自输出力矩，再与模型前馈相加
     AXIS_PID_LITE_VELOCITY,    // 纯速度环：直接跟踪参考速度，不运行位置环
     AXIS_PID_LITE_OPEN,        // 开环：不运行两个 PID，仅输出所选前馈和附加力矩
+    AXIS_PID_LITE_LQR,         // 位置、速度二状态反馈，初始化时根据本轴惯量及 Q/R 求 K
+    AXIS_PID_LITE_LQI,         // 在 LQR 基础上增加位置误差积分，独立求解增广系统的 K
 } AxisPidLiteMode_e;
+
+/** @brief 单轴离散 LQR/LQI 设计参数。模型使用 params.inertia，与惯量前馈是否开启无关。 */
+typedef struct
+{
+    float sample_period_s;   // 控制周期 (s)，同时用于模型离散化和 LQI 积分
+    float q_position;        // Q 对角项：位置误差 (rad) 权重
+    float q_speed;           // Q 对角项：速度误差 (rad/s) 权重
+    float q_integral;        // Q 对角项：位置误差积分 (rad·s) 权重，仅 LQI 使用
+    float r_torque;          // R：反馈力矩 (Nm) 权重，必须为正
+    float integral_limit_nm; // LQI 积分项力矩上限 (Nm)，0 不单独限幅
+} AxisLiteLqrConfig_s;
+
+#ifdef LIB_LQR_USED
+/** @brief 每轴独立的状态反馈运行数据。controller 引用本结构内部数组，初始化后不要按值复制实例。 */
+typedef struct
+{
+    LibLqrInstance_s controller;               // lib_lqr 的运行实例，按负反馈约定计算
+    float gain[3];                             // K = [位置, 速度, 位置误差积分]，LQR 只用前两项
+    float storage[LIB_LQR_RUNTIME_SIZE(1, 1)]; // 单输入、至多一个积分通道的工作区，LQI 时首项是积分状态
+    float integral_limit_rad_s;                // 由力矩上限除以 |Ki| 换算得到的积分上限 (rad·s)
+    float integral_before;                     // 本拍输出使用的积分状态，最终力矩饱和时用于撤回新增积分
+    float feedback_torque;                     // 本拍状态反馈力矩 (Nm)，不含模型前馈和力矩激励
+    uint32_t iterations;                       // 初始化时 Riccati 求解迭代次数，便于调试
+} AxisLiteLqr_s;
+#endif
 
 /*============================================
  *              VOFA 输出使能位
@@ -265,10 +295,10 @@ typedef struct
 } AxisNotch_s;
 
 /*============================================
- *              单轴 PID 运行实例
+ *              单轴控制运行实例
  *============================================*/
 /**
- * @brief 每根轴独立持有的配置副本、激励进度、PID 和滤波器历史。
+ * @brief 每根轴独立持有的配置副本、激励进度、闭环和滤波器历史。
  * @note 由 AxisPidLiteInit 初始化，AxisPidLiteCalculate 逐拍更新；失能时调用 AxisPidLiteResetFeedback。
  */
 typedef struct
@@ -292,24 +322,27 @@ typedef struct
     FrictionCvParam_s friction_cv_params; // 匀速摩擦辨识参数
     PIDInstance pos_pid;                  // 位置环 PID（串级输出速度，并联输出力矩）
     PIDInstance vel_pid;                  // 速度环 PID（输出 = 力矩）
-    uint32_t delay_ms;                    // 每次使能后的启动等待时间 (ms)，EXTERNAL 不等待
-    uint64_t init_time_us;                // 本次使能后首次调用 Calculate 的时间戳 (μs)
-    uint64_t last_calc_us;                // 上次计算时间戳 (us)，用于自动计算 dt
-    uint8_t init_flag;                    // init_time_us 初始化标志，0=未初始化
-    uint8_t calc_flag;                    // last_calc_us 初始化标志，0=首帧 dt=0
-    uint8_t pid_seeded;                   // 1=已用实际测量值初始化所选闭环的微分历史
-    float dt_max;                         // 单帧 dt 上限 (s)，<=0 不钳位
-    uint8_t vofa_enable;                  // VOFA 输出使能位掩码，见 AxisPidLiteVofa_e
-    uint8_t vofa_base_ch;                 // 基础变量块起始通道，占 base_ch ~ base_ch+11，最小为 1
-    uint8_t vofa_pos_pid_base_ch;         // 位置环内部变量起始通道，占 base ~ base+5
-    uint8_t vofa_vel_pid_base_ch;         // 速度环内部变量起始通道，占 base ~ base+5
-    float base_angle;                     // 延时结束时记录的起始角 (rad)
-    float cv_position;                    // 匀速参考的积分位置 (rad)
-    uint8_t cv_speed_index;               // 当前速度档位下标，首次使能和重新使能均从 0 开始
-    float friction_cv_dir;                // 匀速辨识当前方向 (+1/-1)，首次进入时置 +1
-    float friction_cv_travel;             // wrap 模式本方向累计行程 (rad)
-    float friction_cv_last_angle;         // 上一拍角度 (rad)，用于展开 wrap 的 ±π 跳变
-    uint8_t friction_cv_flag;             // 匀速辨识状态初始化标志，0=未初始化
+#ifdef LIB_LQR_USED
+    AxisLiteLqr_s lqr; // 单轴 LQR/LQI 状态，仅选择对应闭环时求解增益
+#endif
+    uint32_t delay_ms;            // 每次使能后的启动等待时间 (ms)，EXTERNAL 不等待
+    uint64_t init_time_us;        // 本次使能后首次调用 Calculate 的时间戳 (μs)
+    uint64_t last_calc_us;        // 上次计算时间戳 (us)，用于自动计算 dt
+    uint8_t init_flag;            // init_time_us 初始化标志，0=未初始化
+    uint8_t calc_flag;            // last_calc_us 初始化标志，0=首帧 dt=0
+    uint8_t pid_seeded;           // 1=已用实际测量值初始化所选闭环的微分历史
+    float dt_max;                 // 单帧 dt 上限 (s)，<=0 不钳位
+    uint8_t vofa_enable;          // VOFA 输出使能位掩码，见 AxisPidLiteVofa_e
+    uint8_t vofa_base_ch;         // 基础变量块起始通道，占 base_ch ~ base_ch+11，最小为 1
+    uint8_t vofa_pos_pid_base_ch; // 位置环内部变量起始通道，占 base ~ base+5
+    uint8_t vofa_vel_pid_base_ch; // 速度环内部变量起始通道，占 base ~ base+5
+    float base_angle;             // 延时结束时记录的起始角 (rad)
+    float cv_position;            // 匀速参考的积分位置 (rad)
+    uint8_t cv_speed_index;       // 当前速度档位下标，首次使能和重新使能均从 0 开始
+    float friction_cv_dir;        // 匀速辨识当前方向 (+1/-1)，首次进入时置 +1
+    float friction_cv_travel;     // wrap 模式本方向累计行程 (rad)
+    float friction_cv_last_angle; // 上一拍角度 (rad)，用于展开 wrap 的 ±π 跳变
+    uint8_t friction_cv_flag;     // 匀速辨识状态初始化标志，0=未初始化
 } AxisPidLiteInstance;
 
 /*============================================
@@ -344,6 +377,7 @@ typedef struct
     // 双环 PID 配置（输出限幅/积分限幅/微分滤波/误差归一化等均由 lib_pid 掩码控制）
     PID_Init_Config_s pos_pid; // 位置环：串级输出速度 (rad/s)，并联输出力矩 (Nm)
     PID_Init_Config_s vel_pid; // 速度环：输出为力矩 (Nm)
+    AxisLiteLqrConfig_s lqr;   // LQR/LQI：离散周期、Q/R 和积分力矩上限
     float dt_max;              // 单帧 dt 上限 (s)，<=0 不钳位，防止通信中断后积分/微分打尖峰
 
     // 位置环误差归一化（环绕轴 WRAP 设 2π：误差取最短路径 wrap 到 [-π, π)，边界处不跳变）

@@ -14,7 +14,7 @@
 
 - `ff_mask`：`0` 不补偿；`G` = `AXIS_LITE_FF_GRAVITY`（含相位和偏置），`F` = `AXIS_LITE_FF_FRICTION`，`J` = `AXIS_LITE_FF_INERTIA`，`D` = `AXIS_LITE_FF_DELAY`。表中 `+` 表示按位或 `|`，`ALL` = `AXIS_LITE_FF_ALL`。水平 Yaw 无重力且无偏置时可把表中 G 去掉，跳过 3、6。
 - `excitation`：表中省去 `AXIS_LITE_EXC_`。运动激励生成参考，力矩激励叠加在前馈与反馈之和上、陷波之前。力矩激励和 `NONE` 的速度参考为零，位置参考为延时结束时的实测角。
-- `loop`：表中省去 `AXIS_PID_LITE_`。`OPEN` 不运行 PID，**不是电机失能**；`VELOCITY` 只运行速度 PID；`CASCADE` 位置 PID 输出速度，速度 PID 输出力矩；`PARALLEL` 两支路分别输出力矩，不能照搬串级位置增益。
+- `loop`：表中省去 `AXIS_PID_LITE_`。`OPEN` 不运行闭环，**不是电机失能**；`VELOCITY` 只运行速度 PID；`CASCADE` 位置 PID 输出速度，速度 PID 输出力矩；`PARALLEL` 两支路分别输出力矩；`LQR` 反馈位置和速度，`LQI` 另加位置误差积分。
 
 **只有 `EXTERNAL` 不等待，使能首拍直接跟随 Cmd。** 其他模式（含 `NONE`）每次使能先等待 `GIMBAL_AXIS_DELAY_MS`（当前 5000 ms），期间只按掩码输出 G，没选 G 就是零。等待结束后启动所选闭环和激励，持续循环到失能。每轮之间不重复启动等待；`interval` 期间只撤掉注入力矩，不关前馈和闭环。App 失能时调用 `AxisPidLiteResetFeedback`，下次使能从首轮、首档重新开始。
 
@@ -39,7 +39,7 @@
 | 13 正式位置环 | ALL | `SINE`、`JERK` | `CASCADE` | 固定内环，调位置跟踪和停稳；对比 `PARALLEL` 时独立整定两支路。 |
 | 14 验证运动能力 | ALL | `JERK` | `CASCADE` | 分别提高 `vmax`、`amax`、`jmax`，检查实际峰值、跟踪误差、饱和与振动，行程不足时参考也达不到上限。 |
 | 15 标准性能对比 | ALL | `JERK` | 被比较的闭环 | 固定起点、行程、三上限、停留、负载和往返次数；同一批指标对比不同配置。 |
-| 16 正常运行 | ALL | `EXTERNAL` | `CASCADE` | 使用 Cmd 的位置、速度、加速度和 jerk；也可换成已验证的并联参数。 |
+| 16 正常运行 | ALL | `EXTERNAL` | `CASCADE` | 使用 Cmd 的位置、速度、加速度和 jerk；也可换成已验证的 `PARALLEL`、`LQR` 或 `LQI`。 |
 
 当前 App 两轴默认是第 16 项。内部激励参数是**未实车验证的示例**，不会自动随起点、装车角度或负载缩放。内置参考不经过 Cmd 的轨迹限位。上 Pitch 先确认实际可用行程；开环不保证回到起点，零力矩也不会托住重力负载。
 
@@ -59,6 +59,24 @@
 
 `MULTISINE` 和 `SINE_SWEEP` 的振幅按频点序号从 `amplitude_start` 线性插值到 `amplitude_end`。例如 3 个频点，首末分别填 0.03、0.01 Nm，中间为 0.02 Nm。等幅时两者填相同值；末值为 0 表示衰减到零，只有一个频点时只用首值。
 
+## LQR / LQI 闭环
+
+每轴只改原来的 `*_AXIS_LOOP`，不用改前馈、激励或下发接口。例如对照试验可设 `PITCHUP_AXIS_LOOP` 为 `AXIS_PID_LITE_LQI`，Yaw 保持 `AXIS_PID_LITE_CASCADE`。两轴默认仍为串级 PID。第 13～15 项可在同一份 `JERK` 或 `SINE` 参考下比较这几种闭环。
+
+**K 只在 `AxisPidLiteInit()` 中求解一次。** 仅选择 `LQR` 或 `LQI` 时调用 `LibLqrSolveGain()`。更换惯量、采样周期、Q/R 或闭环类型后要重新初始化。失能、再次使能、激励换向和每拍计算都不会重算 K。可在调试器查看 `pitchup_axis.lqr.gain`、`yaw_axis.lqr.gain` 和各自的 `lqr.iterations`。求解可能迭代数千轮，实际启动耗时需上板测量；设计参数非法或未收敛时初始化返回 `-1`，不退回 PID。
+
+两轴独立使用输出侧模型 `J·θ'' = τ`。`J` 取 `params.inertia`，即使关闭惯量前馈也必须为正。`T = GIMBAL_FREQ_MS / 1000`，零阶保持离散模型为 `A = [[1,T],[0,1]]`、`B = [T²/(2J),T/J]ᵀ`。LQR 使用 `Q = diag(q_position,q_speed)`；LQI 再追加 `q_integral`，两者均使用 `R = [r_torque]`。位置或速度权重增大时更重视对应误差，R 增大时更重视减少反馈力矩。App 中的权重是按当前惯量给出的试调起点，不是实车最优值。
+
+```text
+eθ = θ实测 − θ参考             Yaw 先按 ±π 取最短角差
+eω = ω实测 − ω参考
+τ反馈[k] = −Kθ·eθ − Kω·eω − Ki·z[k]
+z[k+1] = z[k] + T·eθ        仅 LQI，LQR 不含积分状态和 Ki 项
+τ合计 = τ反馈 + τ模型前馈 + τ激励
+```
+
+沿用 `qc_open/gimbal` 实际非零的单轴反馈项，不对速度差分做加速度反馈，不引入 LESO。参考加速度只通过原来的惯量前馈生效。LQI 的 `integral_limit_nm` 直接限制积分项力矩，0 表示不单独限制。最终电机力矩饱和时，只撤回使饱和加深的积分增量，允许反向退积分；失能清空积分。刚体模型不含延迟和机械共振，切换前应先用小行程闭环验证。
+
 ## 力矩陷波器
 
 `AxisNotchConfig_s` 是用户配置：调用频率 `sample_hz`、共振中心 `frequency_hz`、品质因数 `quality` 和中心衰减 `depth_db`。`depth_db = 0` 时原样通过。`AxisNotch_s` 是库内部保存的二阶滤波器系数和两级历史状态，每轴独立，不需要手填。滤波对象是前馈、反馈与注入力矩之和，不是位置或速度反馈。首次辨识共振时先旁路，确认频点后再配置并复测。
@@ -74,6 +92,9 @@
 
 ## 当前 App 的 VOFA 通道
 
-`VOFA_GIMBAL_AXIS` 选 1 为上 Pitch、2 为 Yaw。CH1～3 是实测位置、速度、反馈力矩；CH4～6 是当前参考位置、速度、加速度；CH7～9 是 G、J、F；CH10～11 为位置和速度 PID 输出；CH12 是陷波后、App 限幅前的电机侧请求；CH13 是单独注入力矩；CH14 是限幅后、方向修正前命令；CH15 是交给电机驱动的值。只取轴控运行段，失能时库不会刷新基础块。串级和纯速度模式的速度 PID 输出已经包含模型前馈，不要重复相加。
+`VOFA_GIMBAL_AXIS` 选 1 为上 Pitch、2 为 Yaw。CH1～3 是实测位置、速度、反馈力矩；CH4～6 是当前参考位置、速度、加速度；CH7～9 是 G、J、F；CH12 是陷波后、App 限幅前的电机侧请求；CH13 是单独注入力矩；CH14 是限幅后、方向修正前命令；CH15 是交给电机驱动的值。只取轴控运行段，失能时库不会刷新基础块。
+
+- PID：CH10、CH11 分别是位置和速度 PID 输出。串级和纯速度环的 CH11 已经包含模型前馈。
+- LQR/LQI：CH10 是本拍积分力矩（LQR 为 0），CH11 是总反馈力矩，已含 CH10、不含模型前馈和力矩激励。
 
 建议迭代：已有可用参数就从 5 开始，`5 ↔ 6 ↔ 7 ↔ 8` 获取模型，`9 ↔ 10` 排查频响，`11 ↔ 12 ↔ 13` 调整补偿与闭环。每轮都可重跑 15 留下对照，不必从头走流程。

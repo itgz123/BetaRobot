@@ -503,8 +503,134 @@ static void TestJerkRoundTrip(void)
     CheckNear(channels[4], 0.3f);
 }
 
+/** @brief 用上 Pitch 的刚体模型验证初始化求 K、外部参考首拍生效和模型前馈只叠加一次。 */
+static void TestLqrDesign(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_LQR,
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .delay_ms = 5000,
+        .ff_mask = AXIS_LITE_FF_ALL,
+        .params = {.inertia = 0.015f, .gear_ratio = 2.0f, .torque_bias = 0.3f, .friction_viscous_pos = 0.1f},
+        .lqr = {.sample_period_s = 0.002f, .q_position = 900.0f, .q_speed = 0.1f, .q_integral = 3600.0f, .r_torque = 1.0f, .integral_limit_nm = 0.25f},
+        .pos_pid.kp = 500.0f,
+        .vel_pid.kp = 100.0f,
+        .vofa_enable = AXIS_PID_LITE_VOFA_BASE,
+    };
+    const AxisLiteState_s state = {.position = 0.4f, .speed = -0.2f};
+    const AxisLiteRef_s ref = {.position = 0.3f, .speed = 0.4f, .acceleration = 2.0f};
+    assert(AxisPidLiteInit(&axis, &config) == 0 && axis.lqr.iterations > 0);
+    CheckNear(axis.lqr.gain[0], 28.06556702f);
+    CheckNear(axis.lqr.gain[1], 0.96409881f);
+    CheckNear(axis.lqr.gain[2], 0.0f);
+    const float feedback = 0.1f * axis.lqr.gain[0] + 0.5f * axis.lqr.gain[1];
+    for (int step = 0; step < 5; ++step)
+    {
+        now_us += 2000;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), (feedback + 0.37f) / 2.0f);
+        CheckNear(channels[10], 0.0f);
+        CheckNear(channels[11], feedback);
+        assert(!axis.pid_seeded);
+    }
+    config.loop = AXIS_PID_LITE_LQI;
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(axis.lqr.gain[0], 29.98420715f);
+    CheckNear(axis.lqr.gain[1], 0.99163574f);
+    CheckNear(axis.lqr.gain[2], 56.02100754f);
+    config.lqr.r_torque = 0.0f;
+    assert(AxisPidLiteInit(&axis, &config) == -1);
+    config.lqr.r_torque = 1.0f;
+    config.params.inertia = 0.0f;
+    assert(AxisPidLiteInit(&axis, &config) == -1);
+    config.loop = AXIS_PID_LITE_CASCADE;
+    assert(AxisPidLiteInit(&axis, &config) == 0 && axis.lqr.iterations == 0);
+}
+
+/** @brief Yaw 跨 ±π 时用相同的最短角误差做反馈和积分，验证按拍积分、限幅、复位和方向反转。 */
+static void TestLqiTracking(void)
+{
+    AxisPidLiteInstance axis;
+    const AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_LQI,
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .params = {.inertia = 0.024f, .gear_ratio = -2.0f},
+        .lqr = {.sample_period_s = 0.002f, .q_position = 625.0f, .q_speed = 0.1f, .q_integral = 2500.0f, .r_torque = 1.0f, .integral_limit_nm = 0.2f},
+        .error_normalize_enable = 1,
+        .error_normalize_range = M_2PI,
+        .vofa_enable = AXIS_PID_LITE_VOFA_BASE,
+    };
+    const AxisLiteState_s state = {.position = -2.0f * (M_PI - 0.125f)};
+    AxisLiteRef_s ref = {.position = -M_PI + 0.125f};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(axis.lqr.gain[0], 26.05085945f);
+    CheckNear(axis.lqr.gain[1], 1.15605164f);
+    CheckNear(axis.lqr.gain[2], 47.58742905f);
+    const float proportional = axis.lqr.gain[0] * 0.25f;
+    const float first = AxisPidLiteCalculate(&axis, &state, &ref);
+    CheckNear(first, -0.5f * proportional);
+    CheckNear(axis.lqr.storage[0], -0.0005f);
+    CheckNear(AxisPidLiteLimitTorque(&axis, first, 1.0f, 2.0f), -1.0f);
+    CheckNear(axis.lqr.storage[0], 0.0f);
+    for (int step = 0; step < 12; ++step)
+    {
+        now_us += 2000;
+        AxisPidLiteCalculate(&axis, &state, &ref);
+        if (step == 1)
+            CheckNear(channels[10], 0.0005f * axis.lqr.gain[2]);
+    }
+    CheckNear(channels[10], 0.2f);
+    CheckNear(channels[11], proportional + 0.2f);
+    ref.position = M_PI - 0.25f;
+    ref.speed = 10.0f;
+    now_us += 2000;
+    const float previous = axis.lqr.storage[0];
+    const float reversing = AxisPidLiteCalculate(&axis, &state, &ref);
+    CheckNear(AxisPidLiteLimitTorque(&axis, reversing, 1.0f, 0.0f), -1.0f);
+    assert(axis.lqr.storage[0] > previous);
+    const uint32_t iterations = axis.lqr.iterations;
+    AxisPidLiteResetFeedback(&axis);
+    CheckNear(axis.lqr.storage[0], 0.0f);
+    CheckNear(axis.lqr.feedback_torque, 0.0f);
+    assert(axis.lqr.iterations == iterations);
+    ref = (AxisLiteRef_s){.position = -M_PI + 0.125f};
+    CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), first);
+}
+
+/** @brief LQI 在内部激励等待期间不积分；力矩脉冲叠加在状态反馈之外。 */
+static void TestLqiExcitation(void)
+{
+    AxisPidLiteInstance axis;
+    const AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_LQI,
+        .excitation = AXIS_LITE_EXC_TORQUE_PULSE,
+        .delay_ms = 100,
+        .ff_mask = AXIS_LITE_FF_GRAVITY,
+        .params = {.inertia = 0.015f, .torque_bias = 0.5f},
+        .pulse_params = {.amplitude = 0.2f, .duration = 0.1f, .interval = 0.1f},
+        .lqr = {.sample_period_s = 0.002f, .q_position = 900.0f, .q_speed = 0.1f, .q_integral = 3600.0f, .r_torque = 1.0f},
+    };
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    AxisLiteState_s state = {.speed = 0.5f};
+    for (int repeat = 0; repeat < 2; ++repeat)
+    {
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.5f);
+        CheckNear(axis.lqr.storage[0], 0.0f);
+        now_us += 100000;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.7f - 0.5f * axis.lqr.gain[1]);
+        state.position += 0.1f;
+        now_us += 2000;
+        AxisPidLiteCalculate(&axis, &state, NULL);
+        CheckNear(axis.lqr.storage[0], 0.0002f);
+        AxisPidLiteResetFeedback(&axis);
+    }
+}
+
 int main(void)
 {
+    TestLqrDesign();
+    TestLqiTracking();
+    TestLqiExcitation();
     TestFeedforwardMask();
     TestEnableDelay();
     TestPulseRestart();
