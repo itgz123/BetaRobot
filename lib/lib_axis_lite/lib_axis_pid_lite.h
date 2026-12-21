@@ -84,7 +84,7 @@ typedef struct
 /*============================================
  *              配置结构体
  *============================================*/
-/** @brief 单轴初始化配置。Init 复制参数，不保存 cfg 指针；正式 PID、辨识期基础 PID 与实验保护分别配置。 */
+/** @brief 单轴初始化配置。Init 复制参数，不保存 cfg 指针；正式 PID、辨识期基础 PID 与实验波形分别配置。 */
 typedef struct
 {
     AxisLiteStage_e stage;        // 必填，01～03、06～17 内部激励/反馈检查，18 外部参考
@@ -98,8 +98,8 @@ typedef struct
     uint8_t vofa_vel_pid_base_ch; // 速度环内部变量起始通道，占 base ~ base+5，0 按 vofa_base_ch+12
                                   // ⚠ 各通道号全局唯一，不要与基础块/其他轴重叠
     AxisLiteParams_s params;      // 轴参数
-    AxisStageConfig_s experiment; // 实验参数：单拍时限、力矩上限和对应波形，NORMAL 不使用
-    /** @brief 06～12 的临时串级增益。位置闭环还需正 position_kp。其他阶段使用正式 PID。 */
+    AxisStageConfig_s experiment; // 实验波形，NORMAL 不使用
+    /** @brief 06～12 的临时串级增益，其他阶段使用正式 PID。 */
     struct
     {
         bool enabled; // false 时不替换 pos_pid 和 vel_pid
@@ -110,7 +110,7 @@ typedef struct
     // 双环 PID 配置（输出限幅/积分限幅/微分滤波/误差归一化等均由 lib_pid 掩码控制）
     PID_Init_Config_s pos_pid; // 位置环：串级输出速度 (rad/s)，并联输出力矩 (Nm)
     PID_Init_Config_s vel_pid; // 速度环：输出为力矩 (Nm)
-    float dt_max;              // PID 单拍 dt 上限 (s)，0 不钳位；实验另用 experiment.max_dt 判超时
+    float dt_max;              // PID 单拍 dt 上限 (s)，0 不钳位
 
     // 位置环误差归一化（环绕轴 WRAP 设 2π：误差取最短路径 wrap 到 [-π, π)，边界处不跳变）
     // 置位时会自动写入 pos_pid.error_normalize_range 并开启 PID_ENABLE_ERROR_NORMALIZE
@@ -154,7 +154,7 @@ float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float m
  * @param inst 实例指针
  * @param state 关节反馈指针（位置/速度/力矩，只读），由 app 层从电机读出后填入
  * @param ref 外部设定值指针（位置/速度/加速度，仅 NORMAL 阶段使用，只读）
- * @return 电机侧力矩 (Nm)。实验已在内部限幅，不可重复限幅；NORMAL 仍需调用方完成最终限幅。
+ * @return 电机侧力矩请求 (Nm)，由调用方完成最终限幅。
  * @note 反馈数据坐标系由 app 决定：state 应填与 params.gear_ratio 匹配的电机侧数据，
  *       内部按 angle = angle/gear 换算到输出侧；若 app 直接给输出侧数据请将 gear_ratio 置 1
  * @note setref = 轴侧总力矩 / gear_ratio。串级前馈进入速度环，并联前馈在两个 PID 之外相加。

@@ -65,9 +65,7 @@ static void TrackLqr(void *context, float requested, float applied, float gain)
 bool AxisLqrLiteBind(AxisLqrLiteInstance *inst, const AxisLqrLiteConfig_s *config, AxisLiteInstance *axis)
 {
     static const float position_map[] = {1.0f, 0.0f};
-    if (!inst || !config || !axis || !axis->params || !isfinite(config->design_dt) || config->design_dt <= 0.0f || !isfinite(config->wrap_range) ||
-        config->wrap_range < 0.0f || !isfinite(config->integral_limit) || config->integral_limit < 0.0f ||
-        (config->gain[2] != 0.0f && config->integral_limit == 0.0f))
+    if (!inst || !config || !axis || !axis->params)
         return false;
     inst->config = *config;
     const LibLqrConfig_s cfg = {.state_dim = 2,

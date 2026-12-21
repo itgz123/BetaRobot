@@ -3,11 +3,13 @@
 import argparse
 import csv
 
+import position_coarse
 import torque_check
+import velocity_coarse
 from common import load_recording, resolve_csv
 
 
-STAGES = (torque_check,)
+STAGES = (torque_check, velocity_coarse, position_coarse)
 
 
 def main() -> int:

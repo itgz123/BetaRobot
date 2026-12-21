@@ -75,16 +75,12 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
      * 07、10～12 用位置环；06、08、09 只用速度环。 */
     if (cfg->bootstrap.enabled && cfg->stage >= AXIS_LITE_STAGE_VELOCITY_COARSE && cfg->stage <= AXIS_LITE_STAGE_ACTUATOR)
     {
-        const bool position = cfg->stage == AXIS_LITE_STAGE_POSITION_COARSE || cfg->stage >= AXIS_LITE_STAGE_INERTIA_FINE;
-        const float integral = cfg->bootstrap.velocity_ki;
-        if (!isfinite(cfg->bootstrap.velocity_kp) || cfg->bootstrap.velocity_kp <= 0.0f || !isfinite(integral) || integral < 0.0f ||
-            (position && (!isfinite(cfg->bootstrap.position_kp) || cfg->bootstrap.position_kp <= 0.0f)) ||
-            (integral > 0.0f && (!isfinite(cfg->bootstrap.integral_limit) || cfg->bootstrap.integral_limit <= 0.0f)))
-            return -1;
         inst->mode = AXIS_PID_LITE_CASCADE;
         pos_pid_cfg = (PID_Init_Config_s){.kp = cfg->bootstrap.position_kp};
-        vel_pid_cfg = (PID_Init_Config_s){
-            .kp = cfg->bootstrap.velocity_kp, .ki = integral, .integral_limit = cfg->bootstrap.integral_limit, .config_mask = PID_ENABLE_INTEGRAL_LIMIT};
+        vel_pid_cfg = (PID_Init_Config_s){.kp = cfg->bootstrap.velocity_kp,
+                                          .ki = cfg->bootstrap.velocity_ki,
+                                          .integral_limit = cfg->bootstrap.integral_limit,
+                                          .config_mask = PID_ENABLE_INTEGRAL_LIMIT};
     }
     if (cfg->error_normalize_enable && cfg->error_normalize_range > 0.0f)
     {
@@ -129,7 +125,7 @@ static void ResetPid(void *context)
     inst->pid_seeded = 0;
 }
 
-/** @brief 供 app 在失能边沿调用。与 ResetPid 不同，还清实验计时、档号、锁存故障及旧 DWT 时基。 */
+/** @brief 供 app 在失能边沿调用。与 ResetPid 不同，还清实验计时、档号、旧 DWT 时基。 */
 void AxisPidLiteResetFeedback(AxisPidLiteInstance *inst)
 {
     if (!inst)
@@ -161,7 +157,7 @@ float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float m
 /**
  * @brief 根据控制模式计算反馈和前馈之和 (输出侧 Nm)。速度模式跳过位置环。
  * @note 串级把参考速度送入位置环、模型力矩送入速度环；并联则将两支路力矩与模型力矩相加。
- *       数值异常时 NORMAL 仅保留重力，实验返回 NAN 让上层中止，不能把异常当成有效测量。
+ *       数值异常时 NORMAL 仅保留重力，实验返回 NAN 让上层丢弃本拍请求，不能把异常当成有效测量。
  */
 static float CalculatePid(void *context, const AxisLiteSample_s *sample, float feedforward)
 {

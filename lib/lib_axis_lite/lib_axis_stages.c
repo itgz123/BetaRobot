@@ -11,7 +11,8 @@
 /** @brief 只有摩擦辨识和运动能力测试需要多档；其余阶段即使配置了 levels 也只执行一档。 */
 static uint8_t LevelCount(const AxisStage_s *stage)
 {
-    return stage->stage == AXIS_LITE_STAGE_FRICTION_FINE || stage->stage == AXIS_LITE_STAGE_MOTION_LIMIT ? stage->config.levels : 1u;
+    const bool multiple = stage->stage == AXIS_LITE_STAGE_FRICTION_FINE || stage->stage == AXIS_LITE_STAGE_MOTION_LIMIT;
+    return multiple && stage->config.levels ? stage->config.levels : 1u;
 }
 
 /** @brief 清整轮计时和档位，同时复位轴控；保留物理模型、增益与实验配置。 */
@@ -21,37 +22,35 @@ void AxisStageReset(AxisStage_s *stage, AxisLiteInstance *axis)
     AxisLiteReset(axis);
 }
 
-/** @brief 故障停机：保留本轮时间与档号便于排查，清掉待下发力矩并锁存中止状态。 */
-void AxisStageAbort(AxisStage_s *stage, AxisLiteInstance *axis)
+/** @brief 02、06～17 在触限边沿暂停，回到行程内恢复原进度。只清闭环和滤波历史，不重置波形与档号。 */
+void AxisStageSetMotionLimited(AxisStage_s *stage, AxisLiteInstance *axis, bool limited)
 {
-    stage->runtime.experiment.status = AXIS_TEST_ABORTED;
-    AxisLiteReset(axis);
-}
-
-/** @brief 01、03 无需停止运动；02 停脉冲并给零；06～17 清闭环和注入，后续每拍按实测角补重力。 */
-void AxisStageLimitMotion(AxisStage_s *stage, AxisLiteInstance *axis)
-{
-    AxisExperiment_s *test = &stage->runtime.experiment;
-    if (test->status == AXIS_TEST_ABORTED || test->status == AXIS_TEST_LIMITED || test->status == AXIS_TEST_DONE)
+    AxisStageRuntime_s *run = &stage->runtime;
+    AxisExperiment_s *test = &run->experiment;
+    if (stage->stage != AXIS_LITE_STAGE_TORQUE_CHECK &&
+        (stage->stage < AXIS_LITE_STAGE_VELOCITY_COARSE || stage->stage > AXIS_LITE_STAGE_BENCHMARK))
         return;
-    if (stage->stage == AXIS_LITE_STAGE_TORQUE_CHECK)
-        AxisStageAbort(stage, axis);
-    else if (stage->stage >= AXIS_LITE_STAGE_VELOCITY_COARSE && stage->stage <= AXIS_LITE_STAGE_BENCHMARK)
+    if (test->status == AXIS_TEST_DONE || limited == (test->status == AXIS_TEST_LIMITED))
+        return;
+    if (limited)
     {
+        run->resume_status = test->status;
         test->status = AXIS_TEST_LIMITED;
-        AxisLiteReset(axis);
     }
+    else
+        test->status = run->resume_status;
+    AxisLiteReset(axis);
 }
 
 /**
  * @brief 根据 Stage 建立当前档计划。joint 是当前输出侧连续反馈；本档从当前位置出发。
  * @return 参数合法且波形规划成功时返回 true。各档按自身波形时长运行。
  */
-static bool StartLevel(AxisStage_s *stage, const AxisLiteState_s *joint, float gear)
+static bool StartLevel(AxisStage_s *stage, const AxisLiteState_s *joint)
 {
     AxisStageRuntime_s *run = &stage->runtime;
     const AxisStageConfig_s *cfg = &stage->config;
-    AxisExperimentConfig_s plan = {.max_dt = cfg->max_dt, .joint_torque_limit = cfg->motor_limit * fabsf(gear)};
+    AxisExperimentConfig_s plan = {0};
     switch (stage->stage)
     {
     case AXIS_LITE_STAGE_FEEDBACK_CHECK:
@@ -110,28 +109,25 @@ static bool StartLevel(AxisStage_s *stage, const AxisLiteState_s *joint, float g
 }
 
 /**
- * @brief 从等待、运行到完成生成本拍控制命令。到达等待时间才校验并启动首档，不在每拍重规划。
- * @return 正常等待、运行和完成都返回 true；规划失败或保护触发返回 false，由上层中止。
+ * @brief 延迟结束时规划首档；后续按波形自身时长切档，不在每拍重规划。
+ * @return 轨迹无法生成时返回 false，不锁存实验状态。
  */
-static bool Generate(AxisStage_s *stage, const AxisLiteState_s *joint, float gear, AxisLiteCommand_s *command)
+static bool Generate(AxisStage_s *stage, const AxisLiteState_s *joint, AxisLiteCommand_s *command)
 {
     AxisStageRuntime_s *run = &stage->runtime;
     AxisExperiment_s *test = &run->experiment;
     if (test->status == AXIS_TEST_DELAY && run->elapsed_us >= (uint64_t)stage->delay_ms * 1000u)
     {
-        if (!StartLevel(stage, joint, gear))
+        if (!StartLevel(stage, joint))
             return false;
     }
-    if (test->status == AXIS_TEST_RUNNING && !AxisExperimentNext(test, joint, run->elapsed_us, true, command))
+    while (test->status == AXIS_TEST_RUNNING && !AxisExperimentNext(test, run->elapsed_us, command))
     {
-        if (test->status != AXIS_TEST_DONE)
+        if (run->level + 1u >= LevelCount(stage))
+            break;
+        ++run->level;
+        if (!StartLevel(stage, joint))
             return false;
-        if (run->level + 1u < LevelCount(stage))
-        {
-            ++run->level;
-            if (!StartLevel(stage, joint, gear) || !AxisExperimentNext(test, joint, run->elapsed_us, true, command))
-                return false;
-        }
     }
     if (test->status != AXIS_TEST_RUNNING)
     {
@@ -149,33 +145,26 @@ static bool Generate(AxisStage_s *stage, const AxisLiteState_s *joint, float gea
 }
 
 /**
- * @brief 检查反馈有效性和拍间隔，并将 joint 的环绕角就地展开为连续角。
- * @note 首拍只记录起点。后续按实际 dt 累计，跨 ±π 时取最短角增量，不把过零当成整圈运动。
+ * @brief 按实际时间推进实验，并将 joint 的环绕角就地展开为连续角。
+ * @note 触限期间继续展开实测角，等待仍计时，已开始的波形则冻结到解除限位。
  */
-static bool UpdateStage(AxisStage_s *stage, AxisLiteState_s *joint, float gear, float dt_s, AxisLiteCommand_s *command)
+static bool UpdateStage(AxisStage_s *stage, AxisLiteState_s *joint, float dt_s, AxisLiteCommand_s *command)
 {
-    const AxisStageConfig_s *cfg = &stage->config;
     AxisStageRuntime_s *run = &stage->runtime;
     const bool manual_gravity = stage->stage == AXIS_LITE_STAGE_GRAVITY_COARSE;
-    if (!AXIS_LITE_STAGE_VALID(stage->stage) || run->experiment.status == AXIS_TEST_ABORTED || !isfinite(joint->position) ||
-        !isfinite(joint->speed) || !isfinite(joint->torque) || !(dt_s >= 0 && dt_s <= cfg->max_dt))
+    const bool limited = run->experiment.status == AXIS_TEST_LIMITED;
+    AxisExperimentStatus_e *progress = limited ? &run->resume_status : &run->experiment.status;
+    if (!isfinite(joint->position) || !isfinite(dt_s) || dt_s < 0.0f)
         return false;
-    if (run->experiment.status == AXIS_TEST_IDLE || run->experiment.status == AXIS_TEST_LIMITED)
+    if (*progress == AXIS_TEST_IDLE)
     {
-        if (!isfinite(cfg->motor_limit) || cfg->motor_limit <= 0 || !isfinite(cfg->max_dt) || cfg->max_dt <= 0 ||
-            !isfinite(stage->wrap_range) || stage->wrap_range < 0 || !LevelCount(stage))
-            return false;
-        if (run->experiment.status == AXIS_TEST_LIMITED)
-        {
-            *command = (AxisLiteCommand_s){.mode = AXIS_CONTROL_TORQUE, .gravity_only = true};
-            return true;
-        }
-        run->experiment.status = manual_gravity ? AXIS_TEST_RUNNING : AXIS_TEST_DELAY;
+        *progress = manual_gravity ? AXIS_TEST_RUNNING : AXIS_TEST_DELAY;
         run->experiment.origin = run->position = run->last_position = joint->position;
     }
     else
     {
-        run->elapsed_us += (uint64_t)(dt_s * 1e6f + 0.5f);
+        if (!limited || *progress == AXIS_TEST_DELAY)
+            run->elapsed_us += (uint64_t)(dt_s * 1e6f + 0.5f);
         float delta = joint->position - run->last_position;
         if (stage->wrap_range > 0)
             delta = remainderf(delta, stage->wrap_range);
@@ -189,7 +178,7 @@ static bool UpdateStage(AxisStage_s *stage, AxisLiteState_s *joint, float gear, 
         *command = (AxisLiteCommand_s){.mode = AXIS_CONTROL_TORQUE, .gravity_only = true, .ref.position = run->experiment.origin};
         return true;
     }
-    return Generate(stage, joint, gear, command);
+    return Generate(stage, joint, command);
 }
 
 /**
@@ -210,17 +199,17 @@ float AxisStageStep(AxisStage_s *stage, AxisLiteInstance *axis, const AxisLiteSt
     }
     else
     {
-        if (!state || (axis->sample.valid && dt_s < 1e-6f))
+        if (!state)
         {
-            AxisStageAbort(stage, axis);
+            AxisLiteReset(axis);
             return 0.0f;
         }
         const float gear = axis->params->gear_ratio;
         AxisLiteState_s joint = {state->position / gear, state->speed / gear, state->torque * gear};
         const AxisExperimentStatus_e previous = stage->runtime.experiment.status;
-        if (!UpdateStage(stage, &joint, gear, dt_s, &command))
+        if (!UpdateStage(stage, &joint, dt_s, &command))
         {
-            AxisStageAbort(stage, axis);
+            AxisLiteReset(axis);
             return 0.0f;
         }
         command.disable_gravity = stage->stage == AXIS_LITE_STAGE_FEEDBACK_CHECK || stage->stage == AXIS_LITE_STAGE_TORQUE_CHECK;
@@ -228,13 +217,7 @@ float AxisStageStep(AxisStage_s *stage, AxisLiteInstance *axis, const AxisLiteSt
             AxisLiteReset(axis);
     }
     if (!AxisLiteStep(axis, state, &command, dt_s))
-    {
-        if (stage->stage != AXIS_LITE_STAGE_NORMAL)
-            AxisStageAbort(stage, axis);
         return 0.0f;
-    }
-    if (stage->stage != AXIS_LITE_STAGE_NORMAL)
-        axis->sample.stage_motor_limit = stage->config.motor_limit;
     return axis->sample.requested;
 }
 

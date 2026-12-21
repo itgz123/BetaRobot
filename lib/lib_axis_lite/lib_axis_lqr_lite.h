@@ -14,7 +14,7 @@ typedef struct
     AxisNotchConfig_s notch; ///< 独立 Init 使用的力矩陷波，Bind 不替换原轴滤波器
     float gain[3];           ///< K 依次乘实测减参考的位置误差、速度误差和位置误差积分；u = ff − Kx
     float design_dt;         ///< 离散设计及积分周期 (s)，须与控制周期匹配
-    float integral_limit;    ///< 位置误差积分上限 (rad·s)，LQI 必须为正，不是力矩上限
+    float integral_limit;    ///< 位置误差积分上限 (rad·s)，为零时不累积，不是力矩上限
     float wrap_range;        ///< 环绕角周期 (rad)，0 为普通直线误差，Yaw 通常填 2π
 } AxisLqrLiteConfig_s;
 

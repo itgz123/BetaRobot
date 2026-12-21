@@ -4,7 +4,7 @@ import math
 from itertools import pairwise
 from statistics import median
 
-from common import ABORTED, DELAY, DONE, RUNNING, Frame, state_segments
+from common import ABORTED, DELAY, DONE, LIMITED, RUNNING, Frame, state_segments
 
 
 STAGE = 2
@@ -104,12 +104,17 @@ def analyze(frames: list[Frame]) -> int:
             print(f"警告：实验中止，首帧 I2 = {frames[start].channels[2]:+.6f} rad/s，I19 未记录具体原因。")
         if status != RUNNING:
             continue
+        if start and frames[start - 1].status == LIMITED:
+            print("解除限位后直接出力，缺少连续等待基线，不作为独立脉冲判向。")
+            continue
         active = [index for index in range(start, end) if frames[index].channels[13] or frames[index].channels[14]]
         if not active:
             print("运行段未见非零 I13 命令或 I14 注入。")
             continue
         results.append(report_pulse(frames, active[0], active[-1] + 1, len(results) + 1))
-        if end == len(frames) or frames[end].status not in (ABORTED, DONE):
+        if end < len(frames) and frames[end].status == LIMITED:
+            print("警告：脉冲因触限暂停，仅分析暂停前的响应。")
+        elif end == len(frames) or frames[end].status not in (ABORTED, DONE):
             print("警告：该运行段未记录到完成或中止状态。")
 
     valid = [result for result in results if result]

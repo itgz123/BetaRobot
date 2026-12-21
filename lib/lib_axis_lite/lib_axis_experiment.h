@@ -27,17 +27,14 @@ typedef enum : uint8_t
     AXIS_TEST_DELAY,   ///< 1 Stage 等待中，尚未规划首档
     AXIS_TEST_RUNNING, ///< 2 当前档已启动，零注入间隔也属于运行期
     AXIS_TEST_DONE,    ///< 3 本档完成，末档完成后不自动重放
-    AXIS_TEST_ABORTED, ///< 4 配置或保护检查失败，Stage 锁存到复位
-    AXIS_TEST_LIMITED, ///< 5 运动实验触限，只补重力，复位前不重启激励
+    AXIS_TEST_LIMITED = 5, ///< 4 留给旧录波；5 触限暂停运动，回到允许范围后自动继续
 } AxisExperimentStatus_e;
 
 /** @brief 单档实验输入。使用已展开的输出侧连续角，时间均为秒。由 kind 选择联合体成员。 */
 typedef struct
 {
     AxisExperimentKind_e kind;
-    /** 波形开始前的偏移、两次采样的最大间隔。Stage 已自行等待，传入的 delay 为 0。 */
-    float delay, max_dt;
-    float joint_torque_limit; ///< 输出侧可用力矩 (Nm)，由 Stage 按 motor_limit × |gear_ratio| 换算，无需另行整定
+    float delay; ///< 波形开始前的偏移 (s)，Stage 已自行等待，传入的 delay 为 0
     /** @brief 各种波形的参数共享内存，每档只填写一种。 */
     union
     {
@@ -73,18 +70,17 @@ typedef struct
 /** @brief 当前档运行记录。首次使用前零初始化；Start 复制配置并规划，Next 只采样，不重复规划。 */
 typedef struct
 {
-    AxisExperimentStatus_e status; ///< Next 返回 false 时据此区分正常结束和故障
+    AxisExperimentStatus_e status; ///< 当前档运行进度
     AxisExperimentConfig_s config; ///< 当前档配置快照
     LibTraj_Traj_s trajectory;     ///< Jerk 去程的分段规划结果
     AxisLiteRef_s preview;         ///< command.preview 指向这里，下次采样会更新内容
     float origin, duration;        ///< 本档起点 (rad)、不含 delay 的波形总时长 (s)
-    uint64_t start_us, last_us;    ///< 开始和上次采样时刻，必须来自同一单调时基 (μs)
-    bool sampled;                  ///< 允许首拍与 Start 同时刻，之后时间必须严格递增
+    uint64_t start_us;             ///< 开始时刻 (μs)
 } AxisExperiment_s;
 
-/** @brief 从 joint 当前位置建立计划。正在运行、反馈无效或计划不可行时返回 false。 */
+/** @brief 从 joint 当前位置建立计划，轨迹无法生成时返回 false。 */
 bool AxisExperimentStart(AxisExperiment_s *test, const AxisExperimentConfig_s *config, const AxisLiteState_s *joint, uint64_t now_us);
-/** @brief 按 now_us 生成本拍 command。allowed=false 中止；仅返回 true 时命令有效，失败时清空输出。 */
-bool AxisExperimentNext(AxisExperiment_s *test, const AxisLiteState_s *joint, uint64_t now_us, bool allowed, AxisLiteCommand_s *command);
+/** @brief 按 now_us 取样，重复取样不影响实验进度。结束时清空命令并返回 false。 */
+bool AxisExperimentNext(AxisExperiment_s *test, uint64_t now_us, AxisLiteCommand_s *command);
 
 #endif

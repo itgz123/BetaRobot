@@ -1,5 +1,5 @@
 /** @file lib_axis_wave.c
- *  @brief 三种力矩激励的无状态取样函数。输入为相对时间，停止条件和注入上限由实验层检查。
+ *  @brief 三种力矩激励的无状态取样函数。输入为相对时间，实验层决定波形结束时刻。
  */
 #include "lib_axis_lite.h"
 #include "lib_math.h"

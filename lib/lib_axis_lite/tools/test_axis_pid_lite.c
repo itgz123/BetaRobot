@@ -141,7 +141,7 @@ static void TestModes(void)
 
     config.mode = AXIS_PID_LITE_PARALLEL;
     config.stage = AXIS_LITE_STAGE_GRAVITY_COARSE;
-    config.experiment = (AxisStageConfig_s){.max_dt = 0.01f, .duration = 2, .motor_limit = 3, .levels = 1};
+    config.experiment = (AxisStageConfig_s){.duration = 2, .levels = 1};
     assert(AxisPidLiteInit(&axis, &config) == 0);
     CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 1.0f);
     CheckNear(axis.pos_pid.output, 0.0f);

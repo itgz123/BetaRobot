@@ -41,7 +41,6 @@ typedef struct
     float feedback;           ///< 控制器返回值减总前馈 (Nm)，不是电机报告的力矩
     float requested;          ///< Step 后是轴请求，LimitTorque 后更新为含 app 附加项的限幅前总请求 (Nm)
     float applied;            ///< 最终限幅命令 (Nm)，不代表驱动器实测输出
-    float stage_motor_limit;  ///< 实验附加的电机力矩上限 (Nm)，0 表示不额外限制
     bool saturated;           ///< 最终限幅是否改变了请求
     bool valid;               ///< 本拍轴控计算成功，不代表实验已离开等待阶段
 } AxisLiteSample_s;
@@ -82,8 +81,7 @@ typedef struct
     AxisLiteController_s controller; ///< 闭环回调及具体实例
     AxisLiteSample_s sample;         ///< 本拍计算和最终限幅结果，供遥测读取
     AxisNotch_s notch;               ///< 力矩陷波器
-    float dt_max;                    ///< PID 时间步长上限 (s)，0 不钳位；不同于实验超时保护 max_dt
-    bool pending;                    ///< Step 已生成请求，正在等待本拍唯一一次 LimitTorque
+    float dt_max;                    ///< PID 时间步长上限 (s)，0 不钳位
 } AxisLiteInstance;
 
 /** @brief 校验并绑定参数和控制器，返回是否成功。notch 可为 NULL，params 与回调上下文须持续有效。 */
@@ -92,7 +90,7 @@ bool AxisLiteInit(AxisLiteInstance *axis, AxisLiteParams_s *params, AxisLiteCont
 void AxisLiteReset(AxisLiteInstance *axis);
 /** @brief 输入电机侧反馈和本拍命令，dt_s 单位为秒。成功且 sample.valid 时从 sample.requested 取力矩请求。 */
 bool AxisLiteStep(AxisLiteInstance *axis, const AxisLiteState_s *state, const AxisLiteCommand_s *command, float dt_s);
-/** @brief 对含 app 附加项的电机侧总请求限幅并处理积分饱和；返回电机侧给定 (Nm)，异常或重复调用返回 0。 */
+/** @brief 对含 app 附加项的电机侧总请求限幅并处理积分饱和，返回电机侧给定 (Nm)。 */
 float AxisLiteLimitTorque(AxisLiteInstance *axis, float requested, float motor_limit, float backcalc_gain);
 /** @brief 按实测角和相位偏置 (rad) 计算重力补偿 (Nm)，无需创建轴控实例。 */
 float AxisLiteGravity(float angle, float gravity, float gravity_offset, float torque_bias);

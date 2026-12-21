@@ -51,8 +51,9 @@ static void TestModel(void)
     Near(axis.sample.dt, 0.01f);
     Near(axis.sample.requested, -1.75f);
     assert(!AxisLiteStep(&axis, &state, &command, NAN));
-    assert(!axis.pending && !axis.sample.valid);
-    Near(AxisLiteLimitTorque(&axis, 1, 1, 0), 0);
+    assert(!axis.sample.valid);
+    Near(AxisLiteLimitTorque(&axis, 1, 1, 0), 1);
+    Near(AxisLiteLimitTorque(&axis, -2, 1, 0), -1);
 }
 
 /** @brief 拒绝奈奎斯特频率处的配置，并检查 50 Hz 中心处 20 dB 衰减对应稳态幅值降至 1/10。 */
@@ -106,7 +107,6 @@ static void TestIntegral(void)
 
 /** @brief 同一条两次往返轨迹供 PID 和 LQR 对比，提前一拍预览前馈。 */
 static const AxisExperimentConfig_s move = {.kind = AXIS_TEST_TRACK,
-                                            .max_dt = 0.005f,
                                             .delay = 0.1f,
                                             .move = {.target = 0.5f, .vmax = 0.5f, .amax = 2, .jmax = 20, .dwell = 0.1f, .preview = 0.002f, .cycles = 2}};
 
@@ -122,11 +122,11 @@ static void TestTracking(void)
     AxisExperiment_s test = {0};
     AxisLiteState_s joint = {0};
     AxisLiteCommand_s command;
-    assert(!AxisExperimentNext(&test, &joint, 0, true, &command));
+    assert(!AxisExperimentNext(&test, 0, &command));
     assert(AxisExperimentStart(&test, &move, &joint, 0));
     unsigned int peaks = 0;
     float previous = 0;
-    for (uint64_t now = 0; AxisExperimentNext(&test, &joint, now, true, &command); now += 2000)
+    for (uint64_t now = 0; AxisExperimentNext(&test, now, &command); now += 2000)
     {
         assert(now < 20000000 && command.preview && fabsf(command.ref.speed) < 0.501f && fabsf(command.ref.acceleration) < 2.001f);
         if (previous < 0.49f && command.ref.position >= 0.49f)
@@ -140,11 +140,11 @@ static void TestTracking(void)
         joint.position += joint.speed * 0.002f;
     }
     assert(test.status == AXIS_TEST_DONE && peaks == 2 && fabsf(joint.position) < 0.005f);
-    assert(command.mode == AXIS_CONTROL_DISABLED && !AxisExperimentNext(&test, &joint, 21000000, true, &command));
+    assert(command.mode == AXIS_CONTROL_DISABLED && !AxisExperimentNext(&test, 21000000, &command));
 }
 
-/** @brief 检查实验保护退出时不残留旧命令，并检查不同力矩波形的取样结果。 */
-static void TestGuards(void)
+/** @brief 波形只按经过时间取样，重复取样、长间隔和高频激励不再中止实验。 */
+static void TestWaveSampling(void)
 {
     AxisExperiment_s test = {0};
     AxisExperimentConfig_s config = move;
@@ -152,28 +152,19 @@ static void TestGuards(void)
     AxisLiteCommand_s command;
     config.kind = AXIS_TEST_VELOCITY;
     assert(AxisExperimentStart(&test, &config, &joint, 0));
-    assert(AxisExperimentNext(&test, &joint, 0, true, &command));
+    assert(AxisExperimentNext(&test, 0, &command));
     assert(command.mode == AXIS_CONTROL_VELOCITY && command.gravity_only && !command.preview);
-    assert(!AxisExperimentNext(&test, &joint, 6000, true, &command));
-    assert(test.status == AXIS_TEST_ABORTED && !command.mode);
+    assert(AxisExperimentNext(&test, 20000, &command));
+    assert(AxisExperimentNext(&test, 20000, &command));
     config.kind = AXIS_TEST_CHIRP;
-    config.chirp = (ChirpParam_s){.start_freq = 5, .end_freq = 10, .duration = 1, .amplitude_start = 0.1f};
-    assert(!AxisExperimentStart(&test, &config, &joint, 0));
-    config.joint_torque_limit = 0.2f;
+    config.chirp = (ChirpParam_s){.start_freq = 5, .end_freq = 120, .duration = 1, .amplitude_start = 0.1f};
     config.delay = 0;
     assert(AxisExperimentStart(&test, &config, &joint, 0));
-    assert(AxisExperimentNext(&test, &joint, 2000, true, &command));
+    assert(AxisExperimentNext(&test, 2000, &command));
     assert(command.mode == AXIS_CONTROL_POSITION && command.injection > 0);
-    assert(!AxisExperimentNext(&test, &joint, 4000, false, &command));
-    assert(!command.mode && !command.injection && test.status == AXIS_TEST_ABORTED);
-    assert(AxisExperimentStart(&test, &config, &joint, 0));
-    joint.position = 3;
-    joint.speed = 8;
-    assert(AxisExperimentNext(&test, &joint, 1000, true, &command));
-    joint.position = NAN;
-    assert(!AxisExperimentNext(&test, &joint, 2000, true, &command));
-    assert(test.status == AXIS_TEST_ABORTED);
-    joint.position = 0;
+    assert(AxisExperimentNext(&test, 1000, &command));
+    assert(!AxisExperimentNext(&test, 1000000, &command));
+    assert(!command.mode && !command.injection && test.status == AXIS_TEST_DONE);
     config.chirp.duration = INFINITY;
     assert(!AxisExperimentStart(&test, &config, &joint, 0));
     Near(AxisLiteMultiSine(&(MultiSineParam_s){.duration = 1, .num_freqs = 2, .amplitude = 1}, 0.25f), 1);
@@ -187,9 +178,7 @@ static const AxisPidLite_Init_Config_s stage_config = {
     .delay_ms = 4,
     .pos_pid.kp = 2.0f,
     .vel_pid = {.kp = 0.5f, .ki = 1.0f},
-    .experiment = {.max_dt = 0.005f,
-                   .motor_limit = 0.6f,
-                   .duration = 0.05f,
+    .experiment = {.duration = 0.05f,
                    .pulse_first = 0.1f,
                    .pulse_width = 0.01f,
                    .distance = 0.1f,
@@ -240,7 +229,7 @@ static void TestTimedStages(void)
         for (unsigned index = 0; index < 10000; ++index)
         {
             const float torque = Tick(&pid, &state);
-            assert(fabsf(torque) <= config.experiment.motor_limit);
+            assert(fabsf(torque) <= 5.0f);
             if (run->experiment.status == AXIS_TEST_DONE)
             {
                 Near(torque, gravity);
@@ -310,14 +299,14 @@ static void TestTorqueCheckWithPassiveAxis(void)
     }
 }
 
-/** @brief 同一电机力矩上限既校验激励又限制最终输出；反向减速比只改变力矩方向，不改变可用幅值。 */
+/** @brief 短脉冲和大幅值不被实验层拒绝，减速比换算后仅由调用方限制最终输出。 */
 static void TestStageMotorLimit(void)
 {
     AxisPidLiteInstance pid;
     AxisPidLite_Init_Config_s config = stage_config;
     config.stage = AXIS_LITE_STAGE_TORQUE_CHECK;
     config.delay_ms = 0;
-    config.experiment.motor_limit = 0.1f;
+    config.experiment.pulse_width = 0.001f;
     const AxisLiteState_s state = {0};
     assert(AxisPidLiteInit(&pid, &config) == 0);
     Near(Tick(&pid, &state), 0.1f);
@@ -329,15 +318,13 @@ static void TestStageMotorLimit(void)
     Near(Tick(&pid, &state), -0.1f);
     assert(!pid.axis.sample.saturated);
 
-    config.experiment.pulse_first = -0.21f;
+    config.experiment.pulse_first = -12.0f;
     assert(AxisPidLiteInit(&pid, &config) == 0);
-    Near(Tick(&pid, &state), 0.0f);
-    assert(pid.stages.runtime.experiment.status == AXIS_TEST_ABORTED);
-
-    config.stage = AXIS_LITE_STAGE_GRAVITY_COARSE;
-    assert(AxisPidLiteInit(&pid, &config) == 0);
-    Near(Tick(&pid, &state), -0.1f);
+    Near(Tick(&pid, &state), 5.0f);
+    Near(pid.axis.sample.requested, 6.0f);
     assert(pid.axis.sample.saturated);
+    Near(Tick(&pid, &state), 0.0f);
+    assert(pid.stages.runtime.experiment.status == AXIS_TEST_DONE);
 }
 
 /** @brief 回放上 Pitch 的 03 使能与手动换角度，验证重力不因速度、行程或持续时间而停止。 */
@@ -352,7 +339,7 @@ static void TestContinuousGravity(void)
     config.experiment.duration = 8;
     AxisLiteState_s state = {.position = -0.009773f, .speed = 0.008023f};
     assert(AxisPidLiteInit(&pid, &config) == 0);
-    AxisStageLimitMotion(&pid.stages, &pid.axis);
+    AxisStageSetMotionLimited(&pid.stages, &pid.axis, true);
     Near(Tick(&pid, &state), 0.52f * cosf(state.position));
     assert(pid.stages.runtime.experiment.status == AXIS_TEST_RUNNING);
     state = (AxisLiteState_s){.position = 0.062968f, .speed = 0.991350f};
@@ -368,7 +355,7 @@ static void TestContinuousGravity(void)
     state.position += 0.5f;
     for (unsigned tick = 0; tick < 31000; ++tick)
     {
-        AxisStageLimitMotion(&pid.stages, &pid.axis);
+        AxisStageSetMotionLimited(&pid.stages, &pid.axis, true);
         Near(Tick(&pid, &state), 0.52f * cosf(state.position));
         Near(pid.params.gravity_ff, 0.52f * cosf(state.position));
         assert(pid.stages.runtime.experiment.status == AXIS_TEST_RUNNING);
@@ -377,7 +364,48 @@ static void TestContinuousGravity(void)
     }
 }
 
-/** @brief 上 Pitch 触限立即停脉冲或扫频；仅重力状态不重启运动，也不能覆盖故障中止。 */
+/** @brief 06 从限位外使能也只等一次，运行中反复触限时暂停轨迹，解除后与未暂停的参考逐拍对齐。 */
+static void TestVelocityLimitResume(void)
+{
+    AxisPidLiteInstance pid, reference;
+    AxisPidLite_Init_Config_s config = stage_config;
+    config.stage = AXIS_LITE_STAGE_VELOCITY_COARSE;
+    AxisLiteState_s state = {.position = 0.2f};
+    assert(AxisPidLiteInit(&pid, &config) == 0);
+    for (unsigned tick = 0; tick < 10; ++tick)
+    {
+        AxisStageSetMotionLimited(&pid.stages, &pid.axis, true);
+        Near(Tick(&pid, &state), 0.4f * cosf(state.position) + 0.02f);
+        assert(pid.stages.runtime.experiment.status == AXIS_TEST_LIMITED);
+    }
+
+    config.delay_ms = 0;
+    assert(AxisPidLiteInit(&reference, &config) == 0);
+    state.position = 0.1f;
+    for (unsigned tick = 0; tick < 100; ++tick)
+    {
+        if (tick == 20 || tick == 60)
+        {
+            const uint64_t paused_us = pid.stages.runtime.elapsed_us;
+            for (unsigned pause = 0; pause < 100; ++pause)
+            {
+                AxisStageSetMotionLimited(&pid.stages, &pid.axis, true);
+                Near(Tick(&pid, &state), 0.4f * cosf(state.position) + 0.02f);
+                assert(pid.axis.sample.mode == AXIS_CONTROL_TORQUE && pid.stages.runtime.elapsed_us == paused_us);
+            }
+        }
+        AxisStageSetMotionLimited(&pid.stages, &pid.axis, false);
+        Tick(&pid, &state);
+        Tick(&reference, &state);
+        assert(pid.stages.runtime.experiment.status == AXIS_TEST_RUNNING && pid.axis.sample.mode == AXIS_CONTROL_VELOCITY);
+        Near(pid.axis.sample.ref.speed, reference.axis.sample.ref.speed);
+        Near(pid.axis.sample.ref.position, reference.axis.sample.ref.position);
+        if (tick == 20 || tick == 60)
+            assert(pid.axis.sample.feedback > 0);
+    }
+}
+
+/** @brief 02 只续发剩余脉宽；扫频恢复时重新启用闭环，触限不会重启已完成的实验。 */
 static void TestStageMotionLimit(void)
 {
     AxisPidLiteInstance pid;
@@ -387,9 +415,17 @@ static void TestStageMotionLimit(void)
     config.stage = AXIS_LITE_STAGE_TORQUE_CHECK;
     assert(AxisPidLiteInit(&pid, &config) == 0);
     Near(Tick(&pid, &state), config.experiment.pulse_first);
-    AxisStageLimitMotion(&pid.stages, &pid.axis);
+    AxisStageSetMotionLimited(&pid.stages, &pid.axis, true);
     Near(Tick(&pid, &state), 0);
-    assert(pid.stages.runtime.experiment.status == AXIS_TEST_ABORTED);
+    assert(pid.stages.runtime.experiment.status == AXIS_TEST_LIMITED);
+    AxisStageSetMotionLimited(&pid.stages, &pid.axis, false);
+    for (unsigned tick = 0; tick < 4; ++tick)
+        Near(Tick(&pid, &state), config.experiment.pulse_first);
+    Near(Tick(&pid, &state), 0);
+    AxisStageSetMotionLimited(&pid.stages, &pid.axis, true);
+    AxisStageSetMotionLimited(&pid.stages, &pid.axis, false);
+    Near(Tick(&pid, &state), 0);
+    assert(pid.stages.runtime.experiment.status == AXIS_TEST_DONE);
 
     config.stage = AXIS_LITE_STAGE_RESONANCE;
     assert(AxisPidLiteInit(&pid, &config) == 0);
@@ -397,33 +433,26 @@ static void TestStageMotionLimit(void)
     state.speed = 0.1f;
     Tick(&pid, &state);
     assert(pid.axis.sample.injection != 0 && pid.axis.sample.feedback != 0);
-    AxisStageLimitMotion(&pid.stages, &pid.axis);
+    AxisStageSetMotionLimited(&pid.stages, &pid.axis, true);
     Near(Tick(&pid, &state), 0.4f * cosf(state.position) + 0.02f);
     assert(pid.axis.sample.mode == AXIS_CONTROL_TORQUE && pid.axis.sample.injection == 0 && pid.axis.sample.feedback == 0);
     assert(pid.params.inertia_ff == 0 && pid.params.friction_ff == 0);
     state.position = -0.5f;
     Near(Tick(&pid, &state), 0.4f * cosf(state.position) + 0.02f);
     assert(pid.stages.runtime.experiment.status == AXIS_TEST_LIMITED);
-    Near(AxisPidLiteStep(&pid, &state, NULL, 0.02f), 0);
-    AxisStageLimitMotion(&pid.stages, &pid.axis);
-    Near(Tick(&pid, &state), 0);
-    assert(pid.stages.runtime.experiment.status == AXIS_TEST_ABORTED);
-    AxisPidLiteResetFeedback(&pid);
+    AxisStageSetMotionLimited(&pid.stages, &pid.axis, false);
     Tick(&pid, &state);
     assert(pid.stages.runtime.experiment.status == AXIS_TEST_RUNNING);
-
-    config.experiment.motor_limit = 0.1f;
-    assert(AxisPidLiteInit(&pid, &config) == 0);
-    AxisStageLimitMotion(&pid.stages, &pid.axis);
-    Near(Tick(&pid, &state), 0.1f);
-    assert(pid.stages.runtime.experiment.status == AXIS_TEST_LIMITED && pid.axis.sample.saturated);
-    state.position = NAN;
-    Near(Tick(&pid, &state), 0);
-    assert(pid.stages.runtime.experiment.status == AXIS_TEST_ABORTED);
+    assert(pid.axis.sample.injection != 0 && pid.axis.sample.feedback != 0);
+    AxisStageSetMotionLimited(&pid.stages, &pid.axis, true);
+    Near(AxisPidLiteStep(&pid, &state, NULL, 0.02f), 0.4f * cosf(state.position) + 0.02f);
+    AxisStageSetMotionLimited(&pid.stages, &pid.axis, false);
+    Tick(&pid, &state);
+    assert(pid.stages.runtime.experiment.status == AXIS_TEST_RUNNING);
 }
 
-/** @brief 03 按实测角持续更新重力；无效反馈、单拍超时或脉冲超限时中止并锁存零输出。 */
-static void TestStageSafety(void)
+/** @brief 03 在有效反馈恢复后立即继续补重力，不因速度、采样间隔或无效反馈锁存停机。 */
+static void TestStageRecovery(void)
 {
     AxisPidLiteInstance pid;
     AxisPidLite_Init_Config_s config = stage_config;
@@ -438,24 +467,14 @@ static void TestStageSafety(void)
     Near(Tick(&pid, &state), 0.4f * cosf(state.position - 0.5f) + 0.02f);
     state.speed = NAN;
     Near(Tick(&pid, &state), 0);
-    state.speed = 0;
-    Near(Tick(&pid, &state), 0);
-    assert(pid.stages.runtime.experiment.status == AXIS_TEST_ABORTED && !pid.axis.sample.valid);
-    AxisPidLiteResetFeedback(&pid);
-    Near(Tick(&pid, &state), 0.4f * cosf(state.position - 0.5f) + 0.02f);
-    Near(AxisPidLiteStep(&pid, &state, NULL, 0.02f), 0);
-    assert(pid.stages.runtime.experiment.status == AXIS_TEST_ABORTED);
-    AxisPidLiteResetFeedback(&pid);
+    assert(!pid.axis.sample.valid);
+    state.speed = 8.0f;
+    Near(AxisPidLiteStep(&pid, &state, NULL, 0.02f), 0.4f * cosf(state.position - 0.5f) + 0.02f);
+    Near(AxisPidLiteStep(&pid, &state, NULL, 0.0f), 0.4f * cosf(state.position - 0.5f) + 0.02f);
     Near(Tick(&pid, &state), 0.4f * cosf(state.position - 0.5f) + 0.02f);
     state.position += 0.5f;
     Near(Tick(&pid, &state), 0.4f * cosf(state.position - 0.5f) + 0.02f);
     assert(pid.stages.runtime.experiment.status == AXIS_TEST_RUNNING);
-    config.delay_ms = 0;
-    config.stage = AXIS_LITE_STAGE_TORQUE_CHECK;
-    config.experiment.pulse_first = 0.8f;
-    assert(AxisPidLiteInit(&pid, &config) == 0);
-    Near(Tick(&pid, &state), 0);
-    assert(pid.stages.runtime.experiment.status == AXIS_TEST_ABORTED);
 }
 
 /** @brief 验证临时增益的适用范围、正弦速度模式、LQI 替换闭环及 NORMAL 立即响应外部参考。 */
@@ -472,7 +491,8 @@ static void TestStageControllers(void)
     Near(pid.vel_pid.kp, 0.2f);
     Near(pid.vel_pid.ki, 0.3f);
     config.stage = AXIS_LITE_STAGE_POSITION_COARSE;
-    assert(AxisPidLiteInit(&pid, &config) != 0);
+    assert(AxisPidLiteInit(&pid, &config) == 0);
+    Near(pid.pos_pid.kp, 0.0f);
     config.stage = AXIS_LITE_STAGE_VELOCITY_TUNE;
     config.delay_ms = 0;
     config.experiment.velocity_sine = true;
@@ -481,15 +501,14 @@ static void TestStageControllers(void)
     Tick(&pid, &state);
     assert(pid.axis.sample.mode == AXIS_CONTROL_VELOCITY && pid.axis.sample.ref.acceleration > 0);
     config.stage = AXIS_LITE_STAGE_BENCHMARK;
-    config.experiment.motor_limit = 0.05f;
     assert(AxisPidLiteInit(&pid, &config) == 0);
     Near(pid.vel_pid.kp, config.vel_pid.kp);
     AxisLqrLiteInstance lqi;
     const AxisLqrLiteConfig_s lqr_config = {.gain = {10, 2, 5}, .design_dt = 0.002f, .integral_limit = 0.1f};
     assert(AxisLqrLiteBind(&lqi, &lqr_config, &pid.axis));
-    Near(Tick(&pid, &state), 0.05f);
+    Near(AxisPidLiteLimitTorque(&pid, AxisPidLiteStep(&pid, &state, NULL, 0.002f), 0.05f, 0), 0.05f);
     state.position = -0.01f;
-    Near(Tick(&pid, &state), 0.05f);
+    Near(AxisPidLiteLimitTorque(&pid, AxisPidLiteStep(&pid, &state, NULL, 0.002f), 0.05f, 0), 0.05f);
     assert(pid.axis.sample.saturated && pid.axis.sample.feedback > 0 && !pid.pid_seeded);
     Near(lqi.storage[0], 0.0f);
     config.stage = AXIS_LITE_STAGE_NORMAL;
@@ -510,12 +529,13 @@ int main(void)
     TestNotch();
     TestIntegral();
     TestTracking();
-    TestGuards();
+    TestWaveSampling();
     TestTimedStages();
     TestContinuousGravity();
+    TestVelocityLimitResume();
     TestStageMotionLimit();
     TestTorqueCheckWithPassiveAxis();
     TestStageMotorLimit();
-    TestStageSafety();
+    TestStageRecovery();
     TestStageControllers();
 }

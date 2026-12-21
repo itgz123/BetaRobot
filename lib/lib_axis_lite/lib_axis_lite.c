@@ -78,7 +78,6 @@ void AxisLiteReset(AxisLiteInstance *axis)
     if (!axis || !axis->params)
         return;
     axis->sample = (AxisLiteSample_s){0};
-    axis->pending = false;
     axis->notch.delay1 = axis->notch.delay2 = 0.0f;
     axis->params->gravity_ff = axis->params->inertia_ff = axis->params->friction_ff = axis->params->total_ff = 0.0f;
     if (axis->controller.reset)
@@ -150,30 +149,22 @@ bool AxisLiteStep(AxisLiteInstance *axis, const AxisLiteState_s *state, const Ax
     if (!isfinite(sample->requested))
         return FailStep(axis);
     sample->valid = true;
-    axis->pending = true;
     return true;
 }
 
 /**
  * @brief 将 app 合成后的电机侧总请求限幅，并把饱和前后的力矩换回输出侧，供闭环抗积分饱和。
- * @return 电机侧给定 (Nm)。没有成功 Step、同拍重复限幅或参数非法时复位并返回 0。
- * @note 此处处理最终合力矩，不是实验开始前对注入幅值的合法性检查。
+ * @return 电机侧给定 (Nm)。实验与正常控制只使用调用方传入的最终力矩上限。
  */
 float AxisLiteLimitTorque(AxisLiteInstance *axis, float requested, float motor_limit, float backcalc_gain)
 {
-    if (!axis || !axis->pending || !isfinite(requested) || !isfinite(motor_limit) || motor_limit < 0.0f)
-    {
-        AxisLiteReset(axis);
+    if (!axis || !isfinite(requested) || !isfinite(motor_limit) || motor_limit < 0.0f)
         return 0.0f;
-    }
     AxisLiteSample_s *sample = &axis->sample;
-    axis->pending = false;
-    if (sample->stage_motor_limit > 0.0f)
-        motor_limit = fminf(motor_limit, sample->stage_motor_limit);
     sample->requested = requested;
     sample->applied = Lib_Math_Clamp(requested, -motor_limit, motor_limit);
     sample->saturated = sample->applied != requested;
-    if (sample->saturated && sample->mode != AXIS_CONTROL_TORQUE && axis->controller.track)
+    if (sample->saturated && sample->valid && sample->mode != AXIS_CONTROL_TORQUE && axis->controller.track)
     {
         const float gear = axis->params->gear_ratio;
         axis->controller.track(axis->controller.context, requested * gear, sample->applied * gear, backcalc_gain);

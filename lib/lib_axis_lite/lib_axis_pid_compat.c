@@ -16,7 +16,7 @@ static void RecordPid(uint8_t base, const PIDInstance *pid)
 }
 
 /** @brief 从 DWT 微秒时间差求 dt，运行一拍并按位掩码填旧版遥测。首次调用或复位后 dt 为零。
- *  @return 电机侧力矩 (Nm)。实验在这里完成限幅；NORMAL 留给旧 app 叠加机构力矩后再限幅。
+ *  @return 电机侧力矩请求 (Nm)，由 app 叠加机构力矩后统一限幅。
  */
 float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *state, const AxisLiteRef_s *ref)
 {
@@ -26,9 +26,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
     const float elapsed = inst->clock_started && now > inst->last_calc_us ? (float)(now - inst->last_calc_us) * 1e-6f : 0.0f;
     inst->last_calc_us = now;
     inst->clock_started = true;
-    float setref = AxisPidLiteStep(inst, state, ref, elapsed);
-    if (inst->stages.stage != AXIS_LITE_STAGE_NORMAL)
-        setref = AxisPidLiteLimitTorque(inst, setref, inst->stages.config.motor_limit, 0.0f);
+    const float setref = AxisPidLiteStep(inst, state, ref, elapsed);
     const AxisLiteSample_s *sample = &inst->axis.sample;
     if (inst->vofa_enable & AXIS_PID_LITE_VOFA_BASE)
     {

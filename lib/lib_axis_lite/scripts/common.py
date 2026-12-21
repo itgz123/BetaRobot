@@ -6,10 +6,11 @@ from collections import Counter
 from dataclasses import dataclass
 from collections.abc import Iterator
 from pathlib import Path
+from statistics import mean
 
 
 AXES = {1: "上 Pitch", 2: "Yaw", 3: "下 Pitch"}
-STATES = ("空闲", "等待", "运行", "完成", "中止", "触限仅重力")
+STATES = ("空闲", "等待", "运行", "完成", "中止", "触限暂停")
 IDLE, DELAY, RUNNING, DONE, ABORTED, LIMITED = range(len(STATES))
 SEQ_MOD = 1 << 24  # I18 以 float 精确传输的 24 位循环序号。
 MAX_AGE_US = 10_000  # 与 app 的 GIMBAL_TEST_MAX_AGE_US 一致。
@@ -68,6 +69,31 @@ def state_segments(frames: list[Frame]) -> Iterator[tuple[int, int, int]]:
             stop += 1
         yield status, start, stop
         start = stop
+
+
+def tracking_runs(frames: list[Frame], mode: int) -> Iterator[tuple[list[Frame], bool]]:
+    """逐段报告 06/07 跟踪表现及退出时的反馈；触限、失能前后的运行段不拼接。"""
+    origin = frames[0].time_us
+    for status, start, stop in state_segments(frames):
+        if status != RUNNING:
+            continue
+        after = frames[stop] if stop < len(frames) else None
+        complete = start > 0 and frames[start - 1].status == DELAY and after is not None and after.status == DONE
+        begin = (frames[start].time_us - origin) / 1e6
+        end = ((after or frames[stop - 1]).time_us - origin) / 1e6
+        print(f"运行 {begin:.3f}–{end:.3f} s → {STATES[after.status] if after else '录波结束'}")
+        if after and after.status == IDLE:
+            print(f"  返回空闲：安全状态 {(after.flags >> 5) & 3}，I16 {after.channels[16]:+.3f} rad/s，"
+                  f"CAN 年龄 {after.channels[17]:.0f} µs")
+        run = [frame for frame in frames[start:stop] if frame.usable and frame.mode == mode and not frame.saturated]
+        if not run:
+            print("  无有效且未饱和的闭环样本。")
+            continue
+        error = math.sqrt(mean((frame.channels[5] - frame.channels[2]) ** 2 for frame in run))
+        peaks = [max(abs(frame.channels[index]) for frame in run) for index in (5, 2, 10)]
+        print(f"  使用 {len(run)}/{stop-start} 帧，轨迹/实测速度峰值 {peaks[0]:.3f}/{peaks[1]:.3f} rad/s，"
+              f"速度 RMSE {error:.4f} rad/s，反馈力矩峰值 {peaks[2]:.3f} Nm")
+        yield run, complete
 
 
 def resolve_csv(location: str, stage_name: str) -> Path:
