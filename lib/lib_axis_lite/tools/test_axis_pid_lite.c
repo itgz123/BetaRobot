@@ -3,6 +3,7 @@
 #include "bsp_dwt.h"
 #include "drv_vofa.h"
 #include <assert.h>
+#include <stddef.h>
 
 static uint64_t now_us;
 static float channels[VOFA_CHANNELS + 1];
@@ -27,8 +28,9 @@ static void TestParallelFeedback(void)
 {
     AxisPidLiteInstance axis;
     AxisPidLite_Init_Config_s config = {
-        .stage = AXIS_LITE_STAGE_NORMAL,
-        .mode = AXIS_PID_LITE_PARALLEL,
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .ff_mask = AXIS_LITE_FF_ALL,
+        .loop = AXIS_PID_LITE_PARALLEL,
         .params = {.gear_ratio = 2.0f, .gravity = 1.0f, .inertia = 0.5f, .friction_coulomb_pos = 0.2f, .friction_viscous_pos = 0.1f},
         .pos_pid = {.kp = 3.0f},
         .vel_pid = {.kp = 2.0f},
@@ -57,8 +59,9 @@ static void TestIndependentIntegrals(void)
 {
     AxisPidLiteInstance axis;
     AxisPidLite_Init_Config_s config = {
-        .stage = AXIS_LITE_STAGE_NORMAL,
-        .mode = AXIS_PID_LITE_PARALLEL,
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .ff_mask = AXIS_LITE_FF_ALL,
+        .loop = AXIS_PID_LITE_PARALLEL,
         .dt_max = 0.01f,
         .pos_pid = {.ki = 2.0f, .kd = 0.5f},
         .vel_pid = {.ki = 3.0f, .kd = 1.0f},
@@ -85,8 +88,9 @@ static void TestTorqueLimit(AxisPidLiteMode_e mode, float gear)
 {
     AxisPidLiteInstance axis;
     const AxisPidLite_Init_Config_s config = {
-        .stage = AXIS_LITE_STAGE_NORMAL,
-        .mode = mode,
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .ff_mask = AXIS_LITE_FF_ALL,
+        .loop = mode,
         .params = {.gear_ratio = gear, .inertia = 0.5f},
         .pos_pid = {.kp = 1.0f},
         .vel_pid = {.kp = 1.0f, .ki = 1.0f, .integral_limit = 0.25f, .config_mask = PID_ENABLE_INTEGRAL_LIMIT},
@@ -118,7 +122,8 @@ static void TestModes(void)
 {
     AxisPidLiteInstance axis;
     AxisPidLite_Init_Config_s config = {
-        .stage = AXIS_LITE_STAGE_NORMAL,
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .ff_mask = AXIS_LITE_FF_ALL,
         .params.gravity = 1.0f,
         .pos_pid.kp = 4.0f,
         .vel_pid.kp = 3.0f,
@@ -128,19 +133,19 @@ static void TestModes(void)
     assert(AxisPidLiteInit(&axis, &config) == 0);
     CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 3.0f * (4.0f * 0.5f + 2.0f - 1.0f) + 1.0f);
 
-    config.mode = AXIS_PID_LITE_PARALLEL;
-    config.stage = AXIS_LITE_STAGE_IDENTIFY_FRICTION_CV;
-    config.friction_cv_params.speed = 2.0f;
+    config.loop = AXIS_PID_LITE_VELOCITY;
+    config.excitation = AXIS_LITE_EXC_CV;
+    config.friction_cv_params = (FrictionCvParam_s){.speeds = {2.0f}, .num_speeds = 1};
     assert(AxisPidLiteInit(&axis, &config) == 0);
     CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 4.0f);
     CheckNear(axis.pos_pid.output, 0.0f);
 
-    config.stage = AXIS_LITE_STAGE_TUNE;
+    config.excitation = AXIS_LITE_EXC_SINE;
     config.sine_params.amplitude = 0.5f;
     config.sine_params.freq = 1.0f;
     assert(AxisPidLiteInit(&axis, &config) == 0);
     CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 3.0f * (M_PI - 1.0f) + 1.0f);
-    config.mode = (AxisPidLiteMode_e)99;
+    config.loop = (AxisPidLiteMode_e)99;
     assert(AxisPidLiteInit(&axis, &config) == -1);
 }
 
@@ -149,7 +154,9 @@ static void TestGravityModel(void)
 {
     AxisPidLiteInstance axis;
     const AxisPidLite_Init_Config_s config = {
-        .stage = AXIS_LITE_STAGE_FIXED_TORQUE,
+        .excitation = AXIS_LITE_EXC_NONE,
+        .ff_mask = AXIS_LITE_FF_GRAVITY,
+        .loop = AXIS_PID_LITE_OPEN,
         .delay_ms = 500,
         .params = {.gear_ratio = 2.0f, .gravity = 1.2f, .gravity_offset = 0.3f, .torque_bias = -0.2f},
     };
@@ -167,7 +174,8 @@ static void TestFriction(void)
 {
     AxisPidLiteInstance axis;
     AxisPidLite_Init_Config_s config = {
-        .stage = AXIS_LITE_STAGE_NORMAL,
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .ff_mask = AXIS_LITE_FF_ALL,
         .params = {.friction_speed_deadband = 0.2f,
                    .friction_coulomb_pos = 0.3f,
                    .friction_coulomb_neg = 0.4f,
@@ -188,12 +196,13 @@ static void TestFriction(void)
     CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), -0.42f);
 }
 
-/** @brief NORMAL 按恒 jerk 外推，TUNE 按正弦相位提前；两者的反馈目标仍取当前拍。 */
+/** @brief 外部指令按恒 jerk 外推，内部正弦 按正弦相位提前；两者的反馈目标仍取当前拍。 */
 static void TestFeedforwardDelay(void)
 {
     AxisPidLiteInstance axis;
     AxisPidLite_Init_Config_s config = {
-        .stage = AXIS_LITE_STAGE_NORMAL,
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .ff_mask = AXIS_LITE_FF_ALL,
         .params = {.feedforward_delay_s = 0.01f, .inertia = 0.5f, .friction_viscous_pos = 1.0f},
         .pos_pid.kp = 2.0f,
         .vel_pid.kp = 3.0f,
@@ -206,7 +215,7 @@ static void TestFeedforwardDelay(void)
     ref.jerk = 0.0f;
     CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), 3.0f * 1.5f + 1.0f + 1.02f);
 
-    config.stage = AXIS_LITE_STAGE_TUNE;
+    config.excitation = AXIS_LITE_EXC_SINE;
     config.sine_params = (SineParam_s){.freq = 1.0f, .amplitude = 0.5f};
     assert(AxisPidLiteInit(&axis, &config) == 0);
     AxisPidLiteCalculate(&axis, &state, &ref);
@@ -220,7 +229,8 @@ static void TestTorqueNotch(void)
 {
     AxisPidLiteInstance axis;
     AxisPidLite_Init_Config_s config = {
-        .stage = AXIS_LITE_STAGE_NORMAL,
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .ff_mask = AXIS_LITE_FF_ALL,
         .params = {.gravity = 0.5f, .inertia = 1.0f},
         .notch = {.sample_hz = 500.0f, .frequency_hz = 50.0f, .quality = 4.0f, .depth_db = 20.0f},
     };
@@ -247,8 +257,262 @@ static void TestTorqueNotch(void)
     CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), -0.5f);
 }
 
+/** @brief 遍历全部掩码；开环仍可用外部轨迹，延迟位本身不产生力矩。 */
+static void TestFeedforwardMask(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .excitation = AXIS_LITE_EXC_EXTERNAL,
+        .loop = AXIS_PID_LITE_OPEN,
+        .delay_ms = 5000,
+        .params = {.gravity = 1.0f, .torque_bias = 0.5f, .friction_viscous_pos = 1.0f, .inertia = 2.0f, .feedforward_delay_s = 0.1f},
+        .pos_pid.kp = 10.0f,
+        .vel_pid.kp = 5.0f,
+    };
+    const AxisLiteState_s state = {.speed = -2.0f};
+    const AxisLiteRef_s ref = {.position = 2.0f, .speed = 1.0f, .acceleration = 3.0f, .jerk = 10.0f};
+    for (uint8_t mask = 0; mask <= AXIS_LITE_FF_ALL; ++mask)
+    {
+        config.ff_mask = mask;
+        assert(AxisPidLiteInit(&axis, &config) == 0);
+        const bool preview = (mask & AXIS_LITE_FF_DELAY) != 0;
+        const float gravity = (mask & AXIS_LITE_FF_GRAVITY) ? 1.5f : 0.0f;
+        const float friction = (mask & AXIS_LITE_FF_FRICTION) ? (preview ? 1.35f : 1.0f) : 0.0f;
+        const float inertia = (mask & AXIS_LITE_FF_INERTIA) ? (preview ? 8.0f : 6.0f) : 0.0f;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), gravity + friction + inertia);
+        assert(!axis.pid_seeded);
+    }
+}
+
+/** @brief 每次使能都检查：仅 EXTERNAL 立即闭环，其余激励等待期间只补重力。 */
+static void TestEnableDelay(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_VELOCITY,
+        .delay_ms = 100,
+        .ff_mask = AXIS_LITE_FF_GRAVITY,
+        .params.torque_bias = 0.2f,
+        .vel_pid.kp = 1.0f,
+        .friction_cv_params = {.speeds = {0.1f}, .num_speeds = 1},
+        .jerk_params = {.position_min = -0.2f, .position_max = 0.2f, .vmax = 0.25f, .amax = 1.0f, .jmax = 10.0f},
+    };
+    const AxisLiteRef_s ref = {.speed = 1.0f};
+    for (uint8_t source = AXIS_LITE_EXC_NONE; source <= AXIS_LITE_EXC_JERK; ++source)
+    {
+        config.excitation = (AxisLiteExcitation_e)source;
+        assert(AxisPidLiteInit(&axis, &config) == 0);
+        for (int repeat = 0; repeat < 2; ++repeat)
+        {
+            AxisLiteState_s state = {.speed = -0.5f};
+            const bool external = source == AXIS_LITE_EXC_EXTERNAL;
+            CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), external ? 1.7f : 0.2f);
+            assert(axis.pid_seeded == external);
+            now_us += 99999;
+            CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), external ? 1.7f : 0.2f);
+            state.position = repeat ? -0.1f : 0.1f;
+            now_us += 1;
+            AxisPidLiteCalculate(&axis, &state, &ref);
+            assert(axis.pid_seeded);
+            if (!external)
+                CheckNear(axis.base_angle, state.position);
+            AxisPidLiteResetFeedback(&axis);
+            now_us += 2000000;
+        }
+    }
+}
+
+/** @brief 检查无前馈时的零力矩、脉冲时序以及失能后重新等待和取起点。 */
+static void TestPulseRestart(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_OPEN,
+        .params.gravity = 1.0f,
+        .delay_ms = 100,
+        .pulse_params = {.amplitude = -0.3f, .duration = 0.05f, .interval = 0.1f},
+    };
+    AxisLiteState_s state = {0};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.0f);
+    config.excitation = AXIS_LITE_EXC_TORQUE_PULSE;
+    config.ff_mask = AXIS_LITE_FF_GRAVITY;
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    for (int repeat = 0; repeat < 2; ++repeat)
+    {
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), cosf(state.position));
+        state.position += 0.2f;
+        now_us += 100000;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), cosf(state.position) - 0.3f);
+        CheckNear(axis.base_angle, state.position);
+        CheckNear(axis.params.friction_ff, 0.0f);
+        now_us += 51000;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), cosf(state.position));
+        now_us += 99000;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), cosf(state.position) - 0.3f);
+        AxisPidLiteResetFeedback(&axis);
+    }
+}
+
+/** @brief 三类力矩扫频都能同时运行位置保持，且不污染模型力矩。 */
+static void TestTorqueExcitation(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_CASCADE,
+        .pos_pid.kp = 2.0f,
+        .vel_pid.kp = 3.0f,
+        .chirp_params = {.start_freq = 1.0f, .end_freq = 1.0f, .amplitude_start = 0.2f, .duration = 1.0f, .interval = 0.5f},
+        .multi_sine_params = {.amplitude_start = 0.2f, .amplitude_end = 0.2f, .duration = 1.0f, .num_freqs = 2},
+        .sine_sweep_params = {.amplitude_start = 0.2f, .start_freq = 1.0f, .duration = 1.0f, .interval = 0.5f, .num_freqs = 1},
+    };
+    const AxisLiteExcitation_e sources[] = {AXIS_LITE_EXC_TORQUE_CHIRP, AXIS_LITE_EXC_TORQUE_MULTISINE, AXIS_LITE_EXC_TORQUE_SINE_SWEEP};
+    for (unsigned index = 0; index < sizeof(sources) / sizeof(sources[0]); ++index)
+    {
+        config.excitation = sources[index];
+        AxisLiteState_s state = {.position = 0.4f};
+        assert(AxisPidLiteInit(&axis, &config) == 0);
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.0f);
+        now_us += 250000;
+        state.position += 0.1f;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), -0.6f + 0.2f);
+        CheckNear(axis.injection_torque, 0.2f);
+        CheckNear(axis.params.total_ff, 0.0f);
+        now_us += 1000000;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), -0.6f + (sources[index] == AXIS_LITE_EXC_TORQUE_MULTISINE ? 0.2f : 0.0f));
+        now_us += 500000;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), -0.6f + (sources[index] == AXIS_LITE_EXC_TORQUE_MULTISINE ? -0.2f : 0.2f));
+    }
+}
+
+/** @brief 对照直接求和验证多正弦变幅；逐频扫频依次检查首、中、末频点及下一轮。 */
+static void TestFrequencyAmplitudes(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_OPEN,
+        .excitation = AXIS_LITE_EXC_TORQUE_MULTISINE,
+        .multi_sine_params = {.amplitude_start = 0.3f, .amplitude_end = 0.1f, .duration = 1.0f, .num_freqs = 3},
+        .sine_sweep_params =
+            {.start_freq = 1.0f, .freq_step = 1.0f, .amplitude_start = 0.3f, .amplitude_end = 0.1f, .duration = 1.0f, .interval = 0.5f, .num_freqs = 3},
+    };
+    const AxisLiteState_s state = {0};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    const uint64_t start = now_us;
+    for (int sample = 0; sample < 32; ++sample)
+    {
+        now_us = start + (uint64_t)sample * 62500u;
+        const float phase = M_2PI * (float)sample / 16.0f;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.3f * sinf(phase) + 0.2f * sinf(2.0f * phase) + 0.1f * sinf(3.0f * phase));
+    }
+    config.excitation = AXIS_LITE_EXC_TORQUE_SINE_SWEEP;
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    now_us += 125000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.3f * sinf(M_PI / 4.0f));
+    now_us += 1500000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.2f);
+    now_us += 1500000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.1f * sinf(3.0f * M_PI / 4.0f));
+    now_us += 1500000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.3f * sinf(M_PI / 4.0f));
+}
+
+/** @brief 纯速度环按实际位置换向，最终力矩饱和时同样撤回本拍积分。 */
+static void TestVelocityCv(void)
+{
+    AxisPidLiteInstance axis;
+    const AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_VELOCITY,
+        .excitation = AXIS_LITE_EXC_CV,
+        .friction_cv_params = {.speeds = {1.0f, 2.0f}, .num_speeds = 2, .limit_min = -0.2f, .limit_max = 0.2f},
+        .vel_pid = {.kp = 1.0f, .ki = 1.0f},
+    };
+    AxisLiteState_s state = {0};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 1.0f);
+    now_us += 10000;
+    const float torque = AxisPidLiteCalculate(&axis, &state, NULL);
+    assert(torque > 1.0f);
+    CheckNear(AxisPidLiteLimitTorque(&axis, torque, 0.5f, 0.0f), 0.5f);
+    CheckNear(axis.vel_pid.i_out, 0.0f);
+    state.position = 0.2f;
+    now_us += 10000;
+    assert(AxisPidLiteCalculate(&axis, &state, NULL) < 0.0f);
+    CheckNear(axis.vel_pid.error, -1.0f);
+    state.position = -0.2f;
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(axis.vel_pid.error, 2.0f);
+    AxisPidLiteResetFeedback(&axis);
+    state.position = 0.0f;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 1.0f);
+}
+
+/** @brief Yaw 跨过 ±π 时按真实行程换向，验证每档双向、末档回绕和复位。 */
+static void TestWrapCv(void)
+{
+    AxisPidLiteInstance axis;
+    const AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_VELOCITY,
+        .excitation = AXIS_LITE_EXC_CV,
+        .friction_cv_params = {.speeds = {0.2f, 0.4f}, .num_speeds = 2, .wrap_mode = 1, .turns = 0.1f},
+        .vel_pid.kp = 1.0f,
+    };
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    const float angles[] = {3.0f, -3.0f, -2.5f, 3.0f, -2.5f, 3.0f};
+    const float expected[] = {0.2f, 0.2f, -0.2f, 0.4f, -0.4f, 0.2f};
+    for (unsigned index = 0; index < sizeof(angles) / sizeof(angles[0]); ++index)
+    {
+        const AxisLiteState_s state = {.position = angles[index]};
+        now_us += 2000;
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), expected[index]);
+    }
+}
+
+/** @brief 验证限 jerk 激励从静止开始、两端停留、回程反向及开环惯量前馈。 */
+static void TestJerkRoundTrip(void)
+{
+    AxisPidLiteInstance axis;
+    const AxisPidLite_Init_Config_s config = {
+        .excitation = AXIS_LITE_EXC_JERK,
+        .loop = AXIS_PID_LITE_OPEN,
+        .ff_mask = AXIS_LITE_FF_INERTIA,
+        .params.inertia = 2.0f,
+        .vofa_enable = AXIS_PID_LITE_VOFA_BASE,
+        .jerk_params = {.position_min = -0.1f, .position_max = 0.3f, .vmax = 0.25f, .amax = 1.0f, .jmax = 10.0f, .hold_s = 0.2f},
+    };
+    const AxisLiteState_s state = {.position = 0.1f};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    const uint64_t start = now_us;
+    const uint64_t leg = (uint64_t)lroundf(1e6f * (axis.jerk_plan.total + config.jerk_params.hold_s));
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.0f);
+    const uint64_t entry = (uint64_t)lroundf(1e6f * (axis.jerk_entry.total + config.jerk_params.hold_s));
+    CheckNear(channels[4], state.position);
+    now_us += 50000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 1.0f);
+    now_us = start + entry - 100000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.0f);
+    CheckNear(channels[4], 0.3f);
+    now_us = start + entry + 50000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), -1.0f);
+    now_us = start + entry + leg - 100000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.0f);
+    CheckNear(channels[4], -0.1f);
+    now_us = start + entry + 2 * leg - 100000;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.0f);
+    CheckNear(channels[4], 0.3f);
+}
+
 int main(void)
 {
+    TestFeedforwardMask();
+    TestEnableDelay();
+    TestPulseRestart();
+    TestTorqueExcitation();
+    TestFrequencyAmplitudes();
+    TestVelocityCv();
+    TestWrapCv();
+    TestJerkRoundTrip();
     TestGravityModel();
     TestFriction();
     TestFeedforwardDelay();

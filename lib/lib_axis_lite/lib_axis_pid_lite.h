@@ -1,6 +1,6 @@
 /**
  * @file lib_axis_pid_lite.h
- * @brief 轻量级单轴关节控制驱动模块（位置 + 速度串级或并联双 PID）
+ * @brief 单轴 PID 控制接口，支持开环、纯速度环、位置速度串级和并联控制。
  * @author TRW
  * @date 2026-11-06
  *
@@ -22,131 +22,7 @@
 #ifndef LIB_AXIS_PID_LITE_H
 #define LIB_AXIS_PID_LITE_H
 
-#include "lib_pid.h"
 #include "lib_axis_lite_def.h"
-#include <stdbool.h>
-#include <stdint.h>
-#include "app_cfg.h"
-
-typedef enum : uint8_t
-{
-    AXIS_PID_LITE_CASCADE = 0,
-    AXIS_PID_LITE_PARALLEL,
-} AxisPidLiteMode_e;
-
-/*============================================
- *              VOFA 输出使能位
- *============================================*/
-/**
- * @brief VOFA 调试输出使能位（按位或使用）
- * @note 每个位对应一个独立通道块，块起始通道由各自的 vofa_*_base_ch 指定：
- *       - AXIS_PID_LITE_VOFA_BASE    : 基础变量块，占 12 通道 (B+0 ~ B+11)
- *       - AXIS_PID_LITE_VOFA_POS_PID : 位置环内部变量，占 6 通道 (P+0 ~ P+5)
- *                                     error / p_out / i_out / d_out / ff / output
- *       - AXIS_PID_LITE_VOFA_VEL_PID : 速度环内部变量，占 6 通道 (V+0 ~ V+5)
- *                                     error / p_out / i_out / d_out / ff / output
- * @note 同时开启两个 PID 块时，两个 base 至少相隔 6 个通道。
- * @note 通道预算：基础块 12 + 位置环 6 + 速度环 6 = 24（CH1~CH24），
- *       正好不超过 VOFA_CHANNELS=25，三块可同帧输出。
- * @note `vofa_enable = 1` 等价于只开 AXIS_PID_LITE_VOFA_BASE，兼容旧配置。
- */
-typedef enum : uint8_t
-{
-    AXIS_PID_LITE_VOFA_NONE = 0,          // 不输出
-    AXIS_PID_LITE_VOFA_BASE = 1u << 0,    // 基础变量块（12 通道）
-    AXIS_PID_LITE_VOFA_POS_PID = 1u << 1, // 位置环内部变量（6 通道：误差 + P/I/D + 前馈 + 总输出）
-    AXIS_PID_LITE_VOFA_VEL_PID = 1u << 2, // 速度环内部变量（6 通道：误差 + P/I/D + 前馈 + 总输出）
-} AxisPidLiteVofa_e;
-
-/*============================================
- *              实例结构体
- *============================================*/
-/** @brief 力矩二阶陷波器配置，depth_db 为 0 时旁路，不需要配置其他参数。 */
-typedef struct
-{
-    float sample_hz;    // 轴控调用频率 (Hz)
-    float frequency_hz; // 共振中心频率 (Hz)，低于采样频率的一半
-    float quality;      // 品质因数 Q，越大抑制频带越窄
-    float depth_db;     // 中心衰减量 (dB)，取正值
-} AxisNotchConfig_s;
-
-/** @brief 各轴独立的陷波系数和两级历史，b1 与 a1 相同，合并存储。 */
-typedef struct
-{
-    float b0, b1, b2, a2;
-    float delay1, delay2;
-    bool enabled;
-    bool seeded;
-} AxisNotch_s;
-
-/** @brief 单轴 PID 的参数、实验状态及控制历史。 */
-typedef struct
-{
-    AxisLiteStage_e stage;                // 控制阶段
-    AxisLiteParams_s params;              // 轴参数
-    AxisNotch_s notch;                    // 合力矩陷波
-    ChirpParam_s chirp_params;            // 扫频参数
-    SineParam_s sine_params;              // 正弦参数
-    MultiSineParam_s multi_sine_params;   // 多正弦叠加参数
-    SineSweepParam_s sine_sweep_params;   // 多正弦扫频（逐频点单音）参数
-    FrictionCvParam_s friction_cv_params; // 匀速摩擦辨识参数
-    PIDInstance pos_pid;                  // 位置环 PID（串级输出速度，并联输出力矩）
-    PIDInstance vel_pid;                  // 速度环 PID（输出 = 力矩）
-    uint32_t delay_ms;                    // 延时时间 (ms)
-    uint64_t init_time_us;                // 初始化时间戳 (us)
-    uint64_t last_calc_us;                // 上次计算时间戳 (us)，用于自动计算 dt
-    uint8_t init_flag;                    // init_time_us 初始化标志，0=未初始化
-    uint8_t calc_flag;                    // last_calc_us 初始化标志，0=首帧 dt=0
-    uint8_t pid_seeded;                   // PID 微分状态已播种标志，0=首次闭环需播种
-    float dt_max;                         // 单帧 dt 上限 (s)，<=0 不钳位
-    uint8_t vofa_enable;                  // VOFA 输出使能位掩码，见 AxisPidLiteVofa_e
-    uint8_t vofa_base_ch;                 // 基础变量块起始通道，占 base_ch ~ base_ch+11，最小为 1
-    uint8_t vofa_pos_pid_base_ch;         // 位置环内部变量起始通道，占 base ~ base+5
-    uint8_t vofa_vel_pid_base_ch;         // 速度环内部变量起始通道，占 base ~ base+5
-    float tune_base_angle;                // TUNE 阶段正弦参考基准角度 (rad)，延时结束时记录
-    uint8_t tune_base_flag;               // 基准角度已记录标志，0=未记录
-    float friction_cv_dir;                // 匀速辨识当前方向 (+1/-1)，首次进入时置 +1
-    float friction_cv_travel;             // wrap 模式本方向累计行程 (rad)
-    float friction_cv_last_angle;         // 上一拍角度 (rad)，用于展开 wrap 的 ±π 跳变
-    uint8_t friction_cv_flag;             // 匀速辨识状态初始化标志，0=未初始化
-    AxisPidLiteMode_e mode;
-} AxisPidLiteInstance;
-
-/*============================================
- *              配置结构体
- *============================================*/
-/** @brief 单轴初始化配置，实验启动延时与执行器前馈延迟相互独立。 */
-typedef struct
-{
-    AxisLiteStage_e stage;                // 控制阶段
-    uint32_t delay_ms;                    // 延时时间 (ms)
-    uint8_t vofa_enable;                  // VOFA 输出使能位掩码，按位或 AxisPidLiteVofa_e
-                                          // 1 = 只输出基础变量块，兼容旧配置
-    uint8_t vofa_base_ch;                 // 基础变量块起始通道，占 base_ch ~ base_ch+11，0 按 1 处理
-                                          // 多轴同时输出时只开 BASE 块，分别设 1、13（每块占 12 通道）；
-                                          // 再开 PID 块会超过 VOFA_CHANNELS=25，建议一次只调一轴
-    uint8_t vofa_pos_pid_base_ch;         // 位置环内部变量起始通道，占 base ~ base+5，0 按 vofa_base_ch+18
-    uint8_t vofa_vel_pid_base_ch;         // 速度环内部变量起始通道，占 base ~ base+5，0 按 vofa_base_ch+12
-                                          // ⚠ 各通道号全局唯一，不要与基础块/其他轴重叠
-    AxisLiteParams_s params;              // 轴参数
-    SineParam_s sine_params;              // 正弦参数
-    ChirpParam_s chirp_params;            // 扫频参数
-    MultiSineParam_s multi_sine_params;   // 多正弦叠加参数
-    SineSweepParam_s sine_sweep_params;   // 多正弦扫频（逐频点单音）参数
-    FrictionCvParam_s friction_cv_params; // 匀速摩擦辨识参数
-
-    // 双环 PID 配置（输出限幅/积分限幅/微分滤波/误差归一化等均由 lib_pid 掩码控制）
-    PID_Init_Config_s pos_pid; // 位置环：串级输出速度 (rad/s)，并联输出力矩 (Nm)
-    PID_Init_Config_s vel_pid; // 速度环：输出为力矩 (Nm)
-    float dt_max;              // 单帧 dt 上限 (s)，<=0 不钳位，防止通信中断后积分/微分打尖峰
-
-    // 位置环误差归一化（环绕轴 WRAP 设 2π：误差取最短路径 wrap 到 [-π, π)，边界处不跳变）
-    // 置位时会自动写入 pos_pid.error_normalize_range 并开启 PID_ENABLE_ERROR_NORMALIZE
-    float error_normalize_range;    // 位置误差归一化范围 (rad)，0=不启用
-    uint8_t error_normalize_enable; // 归一化使能
-    AxisPidLiteMode_e mode;
-    AxisNotchConfig_s notch; // 合力矩陷波，默认旁路
-} AxisPidLite_Init_Config_s;
 
 /*============================================
  *              外部接口声明
@@ -160,16 +36,25 @@ typedef struct
  */
 int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_s *cfg);
 
+/** @brief 失能时清空反馈历史；下次使能重新计时并记录激励起点。 */
 void AxisPidLiteResetFeedback(AxisPidLiteInstance *inst);
 
+/**
+ * @brief 限制电机侧请求力矩，饱和时将限幅差换算到输出侧，修正速度环积分。
+ * @param inst 单轴控制实例
+ * @param requested AxisPidLiteCalculate 返回的电机侧请求力矩 (Nm)
+ * @param motor_limit 电机侧力矩绝对值上限 (Nm)
+ * @param backcalc_gain 反算增益 (1/s)，为 0 时仅撤回加剧饱和的本拍积分
+ * @return 限幅后的电机侧力矩 (Nm)
+ */
 float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float motor_limit, float backcalc_gain);
 
 /**
  * @brief 计算控制输出，返回 setref 力矩值（不调用 motor.set_ref，由 app 手动设置）
  * @param inst 实例指针
  * @param state 关节反馈指针（位置/速度/力矩，只读），由 app 层从电机读出后填入
- * @param ref 外部设定值指针（位置/速度/加速度，仅 NORMAL 阶段使用，只读）
- * @return setref 最终发送给电机的力矩值 (Nm)
+ * @param ref 外部运动参考，仅 EXTERNAL 需要；内部激励可传 NULL
+ * @return setref 陷波后、App 限幅前的电机侧请求力矩 (Nm)
  * @note 反馈数据坐标系由 app 决定：state 应填与 params.gear_ratio 匹配的电机侧数据，
  *       内部按 angle = angle/gear 换算到输出侧；若 app 直接给输出侧数据请将 gear_ratio 置 1
  * @note setref = 轴侧总力矩 / gear_ratio。串级前馈进入速度环，并联前馈在两个 PID 之外相加。
@@ -190,13 +75,13 @@ float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float m
  *       CH(B+6)~CH(B+8): 前馈分量
  *       B+6:  gravity_ff     — 重力前馈 (Nm)
  *       B+7:  inertia_ff     — 惯量前馈 (Nm)
- *       B+8:  friction_ff    — 摩擦前馈 / chirp (Nm)
+ *       B+8:  friction_ff    — 摩擦前馈，不含附加力矩 (Nm)
  *
  *       CH(B+9)~CH(B+10): PID 输出
  *       B+9:  pos_pid_out    — 串级为速度设定值 (rad/s)，并联为位置支路力矩 (Nm)
  *       B+10: vel_pid_out    — 速度环输出 (Nm)
  *
- *       CH(B+11): setref值，最终发送给电机的力矩值 (Nm)
+ *       CH(B+11): setref，App 限幅前的电机侧请求力矩 (Nm)
  *
  *       ② AXIS_PID_LITE_VOFA_POS_PID：位置环内部变量，通道由 vofa_pos_pid_base_ch 指定（记为 P）：
  *       CH(P+0): pos_pid.error           — 位置环误差 ref_pos - angle (rad)
