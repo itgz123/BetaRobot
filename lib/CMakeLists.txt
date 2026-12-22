@@ -2,6 +2,8 @@
 # 卡尔曼族统一挂在 lib_kf/ 下：lib_kf_core.h 是共用的代数内核；
 # 当前固件只使用 lib_ekf / lib_eskf，lib_lkf 保留为 PC 算法库、不参与本构建。
 set(MODULE_SOURCES
+    lib_active_set/lib_active_set.c
+    lib_addm/lib_addm.c
     lib_axis_lite/lib_axis_pid_lite.c
     lib_chassis/lib_chassis.c
     lib_chassis_eskf/lib_chassis_eskf.c
@@ -55,6 +57,8 @@ set(MODULE_SOURCES
 # lib 层头文件路径
 set(MODULE_INCLUDE_DIRS
     .
+    lib_active_set
+    lib_addm
     lib_axis_lite
     lib_chassis
     lib_chassis_eskf
