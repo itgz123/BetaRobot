@@ -102,29 +102,8 @@ typedef struct
 } AxisLiteLqr_s;
 #endif
 
-/*============================================
- *              VOFA 输出使能位
- *============================================*/
-/**
- * @brief VOFA 调试输出使能位（按位或使用）
- * @note 每个位对应一个独立通道块，块起始通道由各自的 vofa_*_base_ch 指定：
- *       - AXIS_PID_LITE_VOFA_BASE    : 基础变量块，占 12 通道 (B+0 ~ B+11)
- *       - AXIS_PID_LITE_VOFA_POS_PID : 位置环内部变量，占 6 通道 (P+0 ~ P+5)
- *                                     error / p_out / i_out / d_out / ff / output
- *       - AXIS_PID_LITE_VOFA_VEL_PID : 速度环内部变量，占 6 通道 (V+0 ~ V+5)
- *                                     error / p_out / i_out / d_out / ff / output
- * @note 同时开启两个 PID 块时，两个 base 至少相隔 6 个通道。
- * @note 三块共占 24 个通道，启用前需核对 App 的 VOFA_CHANNELS 和其他模块的通道分配。
- * @note `vofa_enable = 1` 等价于只开 AXIS_PID_LITE_VOFA_BASE，兼容旧配置。
- */
-typedef enum : uint8_t
-{
-    AXIS_PID_LITE_VOFA_NONE = 0,          // 不输出
-    AXIS_PID_LITE_VOFA_BASE = 1u << 0,    // 基础变量块（12 通道）
-    AXIS_PID_LITE_VOFA_POS_PID = 1u << 1, // 位置环内部变量（6 通道：误差 + P/I/D + 前馈 + 总输出）
-    AXIS_PID_LITE_VOFA_VEL_PID = 1u << 2, // 速度环内部变量（6 通道：误差 + P/I/D + 前馈 + 总输出）
-} AxisPidLiteVofa_e;
-
+/** @brief 单轴辨识数据占用的连续通道数，不含驱动时间戳和 App 的硬件观测。 */
+#define AXIS_LITE_VOFA_CHANNELS 15u
 /** @brief 周期矩形力矩脉冲，周期为 duration + interval，间隔期间只撤去注入力矩。 */
 typedef struct
 {
@@ -348,10 +327,8 @@ typedef struct
     uint8_t calc_flag;            // last_calc_us 初始化标志，0=首帧 dt=0
     uint8_t pid_seeded;           // 1=已用实际测量值初始化所选闭环的微分历史
     float dt_max;                 // 单帧 dt 上限 (s)，<=0 不钳位
-    uint8_t vofa_enable;          // VOFA 输出使能位掩码，见 AxisPidLiteVofa_e
-    uint8_t vofa_base_ch;         // 基础变量块起始通道，占 base_ch ~ base_ch+11，最小为 1
-    uint8_t vofa_pos_pid_base_ch; // 位置环内部变量起始通道，占 base ~ base+5
-    uint8_t vofa_vel_pid_base_ch; // 速度环内部变量起始通道，占 base ~ base+5
+    bool vofa_enable;             // 是否写入固定格式的单轴辨识数据
+    uint8_t vofa_base_ch;         // 首个数据通道，后续通道按固定偏移排列
     float base_angle;             // 延时结束时记录的起始角 (rad)
     float cv_position;            // 匀速参考的积分位置 (rad)
     uint8_t cv_speed_index;       // 当前速度档位下标，首次使能和重新使能均从 0 开始
@@ -376,13 +353,8 @@ typedef struct
     AxisLitePulseParam_s pulse_params;    // 周期力矩脉冲
     AxisLiteJerkParam_s jerk_params;      // 限 jerk 往返参数
     uint32_t delay_ms;                    // 除 EXTERNAL 外每次使能后先等待 (ms)，期间仅按掩码补重力
-    uint8_t vofa_enable;                  // VOFA 输出使能位掩码，按位或 AxisPidLiteVofa_e
-                                          // 1 = 只输出基础变量块，兼容旧配置
-    uint8_t vofa_base_ch;                 // 基础变量块起始通道，占 base_ch ~ base_ch+11，0 按 1 处理
-                                          // 多轴同时输出时，每轴基础块需分配独立的 12 个连续通道
-    uint8_t vofa_pos_pid_base_ch;         // 位置环内部变量起始通道，占 base ~ base+5，0 按 vofa_base_ch+18
-    uint8_t vofa_vel_pid_base_ch;         // 速度环内部变量起始通道，占 base ~ base+5，0 按 vofa_base_ch+12
-                                          // ⚠ 各通道号全局唯一，不要与基础块/其他轴重叠
+    bool vofa_enable;                     // 是否输出单轴辨识数据
+    uint8_t vofa_base_ch;                 // 起始通道，0 按 1 处理，每轴占 AXIS_LITE_VOFA_CHANNELS 个连续通道
     AxisLiteParams_s params;              // 轴参数
     SineParam_s sine_params;              // 正弦参数
     ChirpParam_s chirp_params;            // 扫频参数

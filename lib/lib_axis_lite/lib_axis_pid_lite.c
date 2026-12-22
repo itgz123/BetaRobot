@@ -18,16 +18,6 @@
 #endif
 #include <string.h>
 
-/**
- * @brief 把 PID 调试块的起始通道收敛到 uint8_t 可安全加 5 的范围
- * @param ch 期望起始通道
- * @return 收敛后的起始通道
- */
-static inline uint8_t ClampVofaPidBase(uint16_t ch)
-{
-    return (ch > (uint16_t)(UINT8_MAX - 5u)) ? (uint8_t)(UINT8_MAX - 5u) : (uint8_t)ch;
-}
-
 /** @brief 在初始化时计算有限深度二阶陷波系数，检查量化后的极点稳定性。 */
 static bool InitNotch(AxisNotch_s *filter, const AxisNotchConfig_s *cfg)
 {
@@ -194,23 +184,8 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
     }
     inst->delay_ms = cfg->delay_ms;
     inst->dt_max = cfg->dt_max;
-    inst->vofa_enable = cfg->vofa_enable; // 位掩码：基础块 / 位置环 / 速度环，见 AxisPidLiteVofa_e
-    /* 起始通道 0 按 1 处理（CH0 是 DWT 时间戳，不能被数据覆盖）。
-     * 基础块上限收敛到 244（base+11）、两个 PID 块收敛到 250（base+5），
-     * 保证 uint8_t 通道号相加不溢出。
-     * 两个 PID 块未显式指定起始通道时，默认紧接在基础块之后：
-     *   速度环 = base+12（占 6 通道）、位置环 = base+18（占 6 通道），
-     *   避免两者都落到默认 CH1、和基础块互相覆盖。
-     * 超出 VOFA_CHANNELS 的部分由 VofaSetChannel 自动丢弃，不会越界写缓冲。 */
+    inst->vofa_enable = cfg->vofa_enable;
     inst->vofa_base_ch = (cfg->vofa_base_ch == 0) ? 1 : cfg->vofa_base_ch;
-    if (inst->vofa_base_ch > (uint8_t)(UINT8_MAX - 11))
-    {
-        inst->vofa_base_ch = (uint8_t)(UINT8_MAX - 11);
-    }
-    inst->vofa_vel_pid_base_ch =
-        (cfg->vofa_vel_pid_base_ch == 0) ? ClampVofaPidBase((uint16_t)inst->vofa_base_ch + 12u) : ClampVofaPidBase((uint16_t)cfg->vofa_vel_pid_base_ch);
-    inst->vofa_pos_pid_base_ch =
-        (cfg->vofa_pos_pid_base_ch == 0) ? ClampVofaPidBase((uint16_t)inst->vofa_base_ch + 18u) : ClampVofaPidBase((uint16_t)cfg->vofa_pos_pid_base_ch);
     inst->params = cfg->params;
 
     // 初始化扫频参数
@@ -345,12 +320,13 @@ static float GenerateMultiSineTorque(const MultiSineParam_s *params, float time_
  * @brief 生成多正弦扫频力矩设定值（逐频点单音，同一时间只有一个正弦）
  * @param params 扫频参数结构体指针
  * @param elapsed_us 延时结束后的累计时间 (μs)
+ * @param frequency 输出本拍有效频点 (Hz)，由调用方预置为 0 表示间隔段
  * @return 叠加力矩 (Nm)
  * @note 第 i 个频点：0~duration 秒输出 amplitude·sin(2π·f_i·t_local)（初相 0），
  *       之后 duration~duration+interval 秒输出 0（等待），再切到下一频点；
  *       一轮结束后从第一频点循环。
  */
-static inline float GenerateSineSweepTorque(const SineSweepParam_s *params, uint64_t elapsed_us)
+static inline float GenerateSineSweepTorque(const SineSweepParam_s *params, uint64_t elapsed_us, float *frequency)
 {
     // 保护：无频点或单频时长非正时无法定义时序，直接返回 0
     if (params->num_freqs == 0 || params->duration <= 0.0f)
@@ -386,6 +362,7 @@ static inline float GenerateSineSweepTorque(const SineSweepParam_s *params, uint
         return 0.0f;
     }
 
+    *frequency = freq;
     const float amplitude = params->amplitude_start + (float)idx * AmplitudeStep(params->amplitude_start, params->amplitude_end, params->num_freqs);
     return amplitude * Lib_Math_Sin(M_2PI * freq * t_local);
 }
@@ -603,12 +580,13 @@ static float CalcClosedLoop(AxisPidLiteInstance *inst, float angle, float speed,
     return output;
 }
 
-/** @brief 按本轮局部时间线性扫频，扫完到下一轮开始前不注入力矩。 */
-static float GenerateChirpTorque(const ChirpParam_s *params, float time_s)
+/** @brief 按本轮局部时间扫频，记录相位导数对应的瞬时频率；间隔段保持频率初值 0。 */
+static float GenerateChirpTorque(const ChirpParam_s *params, float time_s, float *frequency)
 {
     if (time_s >= params->duration)
         return 0.0f;
     const float progress = time_s / params->duration;
+    *frequency = params->start_freq + progress * (params->end_freq - params->start_freq);
     const float phase = M_2PI * time_s * (params->start_freq + 0.5f * progress * (params->end_freq - params->start_freq));
     float amplitude = params->amplitude_start;
     if (params->amplitude_end > 0.0f)
@@ -625,12 +603,13 @@ static AxisLiteRef_s SineReference(const AxisPidLiteInstance *inst, float time_s
     Lib_Math_SinCos(omega * time_s, &sine, &cosine);
     return (AxisLiteRef_s){.position = inst->base_angle + amplitude * (1.0f - cosine),
                            .speed = amplitude * omega * sine,
-                           .acceleration = amplitude * omega * omega * cosine};
+                           .acceleration = amplitude * omega * omega * cosine,
+                           .jerk = -amplitude * omega * omega * omega * sine};
 }
 
 #ifdef LIB_TRAJ_USED
-/** @brief 按绝对时间查进场段或循环档位。level_index 为空时只预览，不改变当前档位。 */
-static AxisLiteRef_s JerkReference(const AxisPidLiteInstance *inst, uint64_t elapsed_us, uint8_t *level_index)
+/** @brief 按绝对时间查进场段或循环档位。仅实际采样记录档号，预览不改变当前档位。 */
+static AxisLiteRef_s JerkReference(const AxisPidLiteInstance *inst, uint64_t elapsed_us, uint8_t *level_index, float *level)
 {
     const AxisLiteJerkParam_s *motion = &inst->jerk_params;
     const uint64_t entry_us = (uint64_t)((inst->jerk_entry.total + motion->hold_s) * 1e6f + 0.5f);
@@ -649,6 +628,8 @@ static AxisLiteRef_s JerkReference(const AxisPidLiteInstance *inst, uint64_t ela
             ++index;
         }
         plan = &inst->jerk_plan[index];
+        if (level != NULL)
+            *level = (float)(index + 1u);
         const uint64_t leg_us = inst->jerk_leg_us[index];
         elapsed_us %= 2u * leg_us;
         returning = elapsed_us < leg_us;
@@ -670,8 +651,8 @@ static AxisLiteRef_s JerkReference(const AxisPidLiteInstance *inst, uint64_t ela
 }
 #endif
 
-/** @brief 只生成参考和附加力矩。力矩激励保持静止参考，是否实际保持由闭环类型决定。 */
-static AxisLiteRef_s GenerateReference(AxisPidLiteInstance *inst, const AxisLiteRef_s *external, float angle, uint64_t elapsed_us, float dt)
+/** @brief 生成参考和附加力矩。marker 记录本拍档号或频率，非分档、非正弦激励保持 0。 */
+static AxisLiteRef_s GenerateReference(AxisPidLiteInstance *inst, const AxisLiteRef_s *external, float angle, uint64_t elapsed_us, float dt, float *marker)
 {
     AxisLiteRef_s target = {.position = inst->base_angle};
     switch (inst->excitation)
@@ -689,24 +670,28 @@ static AxisLiteRef_s GenerateReference(AxisPidLiteInstance *inst, const AxisLite
             inst->injection_torque = inst->pulse_params.amplitude;
         break;
     case AXIS_LITE_EXC_TORQUE_CHIRP:
-        inst->injection_torque = GenerateChirpTorque(&inst->chirp_params, CycleTime(elapsed_us, inst->chirp_params.duration + inst->chirp_params.interval));
+        inst->injection_torque = GenerateChirpTorque(&inst->chirp_params, CycleTime(elapsed_us, inst->chirp_params.duration + inst->chirp_params.interval), marker);
         break;
     case AXIS_LITE_EXC_TORQUE_MULTISINE:
+        if (inst->multi_sine_params.duration > 0.0f && inst->multi_sine_params.num_freqs != 0)
+            *marker = 1.0f / inst->multi_sine_params.duration;
         inst->injection_torque = GenerateMultiSineTorque(&inst->multi_sine_params, CycleTime(elapsed_us, inst->multi_sine_params.duration));
         break;
     case AXIS_LITE_EXC_TORQUE_SINE_SWEEP:
-        inst->injection_torque = GenerateSineSweepTorque(&inst->sine_sweep_params, elapsed_us);
+        inst->injection_torque = GenerateSineSweepTorque(&inst->sine_sweep_params, elapsed_us, marker);
         break;
     case AXIS_LITE_EXC_CV:
         target.speed = CalcFrictionCvVelocity(inst, angle);
+        *marker = (float)(inst->cv_speed_index + 1u);
         inst->cv_position += target.speed * dt;
         target.position = inst->cv_position;
         break;
     case AXIS_LITE_EXC_SINE:
+        *marker = inst->sine_params.freq;
         return SineReference(inst, (float)elapsed_us * 1e-6f);
     case AXIS_LITE_EXC_JERK:
 #ifdef LIB_TRAJ_USED
-        return JerkReference(inst, elapsed_us, &inst->jerk_level_index);
+        return JerkReference(inst, elapsed_us, &inst->jerk_level_index, marker);
 #else
         break;
 #endif
@@ -724,12 +709,43 @@ static AxisLiteRef_s PreviewReference(const AxisPidLiteInstance *inst, AxisLiteR
         return SineReference(inst, (float)elapsed_us * 1e-6f + preview);
 #ifdef LIB_TRAJ_USED
     if (inst->excitation == AXIS_LITE_EXC_JERK)
-        return JerkReference(inst, elapsed_us + (uint64_t)(preview * 1e6f + 0.5f), NULL);
+        return JerkReference(inst, elapsed_us + (uint64_t)(preview * 1e6f + 0.5f), NULL, NULL);
 #endif
     const float delta_acc = target.jerk * preview;
     target.speed += (target.acceleration + 0.5f * delta_acc) * preview;
     target.acceleration += delta_acc;
     return target;
+}
+
+/** @brief 每拍覆盖整个辨识块。target 为空表示失能，仅保留本拍反馈，不读取上次运行的控制量。 */
+static void RecordAxisVofa(const AxisPidLiteInstance *inst, const AxisLiteState_s *state, const AxisLiteRef_s *target, float feedback,
+                           float setref, float marker, uint64_t motion_us)
+{
+    if (!inst->vofa_enable)
+        return;
+    const float gear = AxisGearRatio(inst);
+    const float values[] = {
+        state->position / gear, state->speed / gear, state->torque * gear,
+        target ? target->position : 0.0f, target ? target->speed : 0.0f, target ? target->acceleration : 0.0f, target ? target->jerk : 0.0f,
+        target ? inst->params.gravity_ff : 0.0f, target ? inst->params.inertia_ff : 0.0f, target ? inst->params.friction_ff : 0.0f,
+        feedback, target ? inst->injection_torque : 0.0f, setref, marker, (float)motion_us * 1e-6f,
+    };
+    static_assert(sizeof(values) / sizeof(values[0]) == AXIS_LITE_VOFA_CHANNELS);
+    for (unsigned index = 0; index < AXIS_LITE_VOFA_CHANNELS; ++index)
+    {
+        const unsigned channel = inst->vofa_base_ch + index;
+        if (channel > VOFA_CHANNELS || channel > UINT8_MAX)
+            break;
+        // JustFloat 用 +Inf 作帧尾，异常值仅在录波副本中替换，不影响控制。
+        VofaSetChannel((uint8_t)channel, Lib_Math_IsFinite(values[index]) ? values[index] : -999999.0f);
+    }
+}
+
+/** @brief 不执行激励、闭环或滤波，失能期间仍可记录手动转动的反馈。 */
+void AxisPidLiteVofaDisabled(const AxisPidLiteInstance *inst, const AxisLiteState_s *state)
+{
+    if (inst != NULL && state != NULL)
+        RecordAxisVofa(inst, state, NULL, 0.0f, 0.0f, 0.0f, 0);
 }
 
 /** @brief 每拍先算实测角重力，再生成激励、按掩码补偿、执行所选闭环，最后叠加力矩激励并陷波。 */
@@ -754,6 +770,9 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
     const uint64_t elapsed_us = now_us - inst->init_time_us;
     AxisLiteRef_s target = {.position = angle};
     float output = inst->params.gravity_ff;
+    float feedback = 0.0f;
+    float marker = 0.0f;
+    uint64_t motion_us = 0;
     if (elapsed_us < delay_us)
     {
         inst->params.inertia_ff = 0.0f;
@@ -769,76 +788,27 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
             inst->sine_start_us = now_us;
 #ifdef LIB_TRAJ_USED
             if (inst->excitation == AXIS_LITE_EXC_JERK && !PlanJerkLeg(&inst->jerk_entry, &inst->jerk_params.levels[0], angle, inst->jerk_params.position_max))
-                return inst->params.gravity_ff / gear;
+            {
+                inst->params.inertia_ff = 0.0f;
+                inst->params.friction_ff = 0.0f;
+                inst->params.total_ff = output;
+                RecordAxisVofa(inst, state, &target, 0.0f, output / gear, 0.0f, 0);
+                return output / gear;
+            }
 #endif
         }
         const float dt = CalcDt(inst, now_us);
-        const uint64_t motion_us = inst->excitation == AXIS_LITE_EXC_SINE ? now_us - inst->sine_start_us : elapsed_us - delay_us;
-        target = GenerateReference(inst, ref, angle, motion_us, dt);
+        motion_us = inst->excitation == AXIS_LITE_EXC_SINE ? now_us - inst->sine_start_us : elapsed_us - delay_us;
+        target = GenerateReference(inst, ref, angle, motion_us, dt, &marker);
         const AxisLiteRef_s predicted = PreviewReference(inst, target, motion_us);
         CalcFeedforward(inst, predicted.acceleration, predicted.speed);
-        output = CalcClosedLoop(inst, angle, speed, target.position, target.speed, dt) + inst->injection_torque;
+        const float controller = CalcClosedLoop(inst, angle, speed, target.position, target.speed, dt);
+        feedback = controller - inst->params.total_ff;
+        output = controller + inst->injection_torque;
     }
 
     const float setref = FilterTorque(&inst->notch, output) / gear;
-    if (inst->vofa_enable & AXIS_PID_LITE_VOFA_BASE)
-    {
-        /* 起始通道 B = vofa_base_ch，多轴实例各自偏移，一帧即可发多轴数据 */
-        uint8_t b = inst->vofa_base_ch;
-        /* B+0 ~ B+2: 测量值 */
-        VofaSetChannel((uint8_t)(b + 0), angle);                // 反馈位置 (rad)
-        VofaSetChannel((uint8_t)(b + 1), speed);                // 反馈速度 (rad/s)
-        VofaSetChannel((uint8_t)(b + 2), state->torque * gear); // 轴侧实际力矩 (Nm)
-        /* B+3 ~ B+5: 设定值 */
-        VofaSetChannel((uint8_t)(b + 3), target.position);     // 位置设定值 (rad)
-        VofaSetChannel((uint8_t)(b + 4), target.speed);        // 速度设定值 (rad/s)
-        VofaSetChannel((uint8_t)(b + 5), target.acceleration); // 加速度设定值 (rad/s^2)
-        /* B+6 ~ B+8: 前馈分量 */
-        VofaSetChannel((uint8_t)(b + 6), inst->params.gravity_ff);  // 重力前馈 (Nm)
-        VofaSetChannel((uint8_t)(b + 7), inst->params.inertia_ff);  // 惯量前馈 (Nm)
-        VofaSetChannel((uint8_t)(b + 8), inst->params.friction_ff); // 摩擦前馈 (Nm)
-        /* B+9 ~ B+10: PID 两环输出，或状态反馈的积分力矩与总反馈力矩。 */
-        float position_output = inst->pos_pid.output;
-        float velocity_output = inst->vel_pid.output;
-#ifdef LIB_LQR_USED
-        if (inst->loop == AXIS_PID_LITE_LQR || inst->loop == AXIS_PID_LITE_LQI)
-        {
-            position_output = -inst->lqr.gain[2] * inst->lqr.integral_before;
-            velocity_output = inst->lqr.feedback_torque;
-        }
-#endif
-        VofaSetChannel((uint8_t)(b + 9), position_output);
-        VofaSetChannel((uint8_t)(b + 10), velocity_output);
-        /* B+11: 陷波后、App 限幅前的电机侧请求力矩 */
-        VofaSetChannel((uint8_t)(b + 11), setref);
-    }
-
-    /* 位置环 / 速度环内部变量：各占 6 通道
-     * （error / p_out / i_out / d_out / feedforward_out / output），
-     * 起始通道分别由两个 base 指定。
-     * output = p_out + i_out + d_out + feedforward_out（再经输出滤波/限幅）。
-     * error 已做误差归一化；PID 未运行时输出保持上次值。 */
-    if (inst->vofa_enable & AXIS_PID_LITE_VOFA_POS_PID)
-    {
-        uint8_t p = inst->vofa_pos_pid_base_ch;
-        VofaSetChannel((uint8_t)(p + 0), inst->pos_pid.error); // 误差 (rad)
-        VofaSetChannel((uint8_t)(p + 1), inst->pos_pid.p_out);
-        VofaSetChannel((uint8_t)(p + 2), inst->pos_pid.i_out);
-        VofaSetChannel((uint8_t)(p + 3), inst->pos_pid.d_out);
-        VofaSetChannel((uint8_t)(p + 4), inst->pos_pid.feedforward_out);
-        VofaSetChannel((uint8_t)(p + 5), inst->pos_pid.output);
-    }
-    if (inst->vofa_enable & AXIS_PID_LITE_VOFA_VEL_PID)
-    {
-        uint8_t v = inst->vofa_vel_pid_base_ch;
-        VofaSetChannel((uint8_t)(v + 0), inst->vel_pid.error);           // 误差 (rad/s)
-        VofaSetChannel((uint8_t)(v + 1), inst->vel_pid.p_out);           // P 项 (Nm)
-        VofaSetChannel((uint8_t)(v + 2), inst->vel_pid.i_out);           // I 项 (Nm)
-        VofaSetChannel((uint8_t)(v + 3), inst->vel_pid.d_out);           // D 项 (Nm)
-        VofaSetChannel((uint8_t)(v + 4), inst->vel_pid.feedforward_out); // 前馈 (Nm)
-        VofaSetChannel((uint8_t)(v + 5), inst->vel_pid.output);          // 总输出 (Nm)
-    }
-
+    RecordAxisVofa(inst, state, &target, feedback, setref, marker, motion_us);
     return setref;
 }
 

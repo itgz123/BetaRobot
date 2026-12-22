@@ -36,16 +36,20 @@ static void TestParallelFeedback(void)
         .vel_pid = {.kp = 2.0f},
         .error_normalize_enable = 1,
         .error_normalize_range = M_2PI,
-        .vofa_enable = AXIS_PID_LITE_VOFA_BASE,
+        .vofa_enable = true,
     };
     assert(AxisPidLiteInit(&axis, &config) == 0);
     AxisLiteState_s state = {.speed = -2.0f};
-    AxisLiteRef_s ref = {.position = 0.5f, .speed = 2.0f, .acceleration = 4.0f};
+    AxisLiteRef_s ref = {.position = 0.5f, .speed = 2.0f, .acceleration = 4.0f, .jerk = 8.0f};
     float torque = AxisPidLiteCalculate(&axis, &state, &ref);
-    CheckNear(channels[10], 3.0f * 0.5f);
-    CheckNear(channels[11], 2.0f * (2.0f + 1.0f));
+    CheckNear(channels[7], 8.0f);
+    CheckNear(channels[8], 1.0f);
+    CheckNear(channels[9], 2.0f);
+    CheckNear(channels[10], 0.4f);
+    CheckNear(channels[11], 7.5f);
     CheckNear(torque, (1.5f + 6.0f + 1.0f + 2.0f + 0.4f) / 2.0f);
-    CheckNear(channels[12], torque);
+    CheckNear(channels[12], 0.0f);
+    CheckNear(channels[13], torque);
 
     state.position = 2.0f * (M_PI - 0.1f);
     ref.position = -M_PI + 0.1f;
@@ -233,7 +237,7 @@ static void TestSineStart(void)
         .excitation = AXIS_LITE_EXC_SINE,
         .delay_ms = 100,
         .sine_params = {.freq = 1.0f, .amplitude = 0.25f},
-        .vofa_enable = AXIS_PID_LITE_VOFA_BASE,
+        .vofa_enable = true,
     };
     assert(AxisPidLiteInit(&axis, &config) == 0);
     AxisLiteState_s state = {0};
@@ -251,6 +255,9 @@ static void TestSineStart(void)
         CheckNear(channels[4], state.position + 0.25f);
         CheckNear(channels[5], M_PI / 2.0f);
         CheckNear(channels[6], 0.0f);
+        CheckNear(channels[7], -2.0f * M_PI * M_PI * M_PI);
+        CheckNear(channels[14], 1.0f);
+        CheckNear(channels[15], 0.25f);
         now_us += 250000;
         AxisPidLiteCalculate(&axis, &state, NULL);
         CheckNear(channels[4], state.position + 0.5f);
@@ -358,6 +365,57 @@ static void TestEnableDelay(void)
     }
 }
 
+/** @brief 非默认起始通道：等待只补重力，扫频区分瞬时频率和间隔，失能刷新实测且不残留输出。 */
+static void TestVofaFrame(void)
+{
+    AxisPidLiteInstance axis;
+    const AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_OPEN,
+        .excitation = AXIS_LITE_EXC_TORQUE_CHIRP,
+        .ff_mask = AXIS_LITE_FF_GRAVITY,
+        .params = {.gear_ratio = 2.0f, .torque_bias = 0.6f},
+        .delay_ms = 100,
+        .chirp_params = {.start_freq = 1.0f, .end_freq = 5.0f, .duration = 1.0f, .interval = 0.5f, .amplitude_start = 0.2f},
+        .vofa_enable = true,
+        .vofa_base_ch = 3,
+    };
+    AxisLiteState_s state = {.position = 0.4f, .speed = -0.6f, .torque = 0.1f};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    for (unsigned channel = 1; channel <= VOFA_CHANNELS; ++channel)
+        channels[channel] = -99.0f;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.3f);
+    CheckNear(channels[10], 0.6f);
+    CheckNear(channels[14], 0.0f);
+    CheckNear(channels[15], 0.3f);
+    CheckNear(channels[16], 0.0f);
+    CheckNear(channels[17], 0.0f);
+    now_us += 350000;
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[14], 0.2f * sinf(0.75f * M_PI));
+    CheckNear(channels[16], 2.0f);
+    CheckNear(channels[17], 0.25f);
+    now_us += 1000000;
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[14], 0.0f);
+    CheckNear(channels[16], 0.0f);
+    AxisPidLiteResetFeedback(&axis);
+    state.position = 1.2f;
+    AxisPidLiteVofaDisabled(&axis, &state);
+    CheckNear(channels[3], 0.6f);
+    CheckNear(channels[4], -0.3f);
+    CheckNear(channels[5], 0.2f);
+    for (unsigned channel = 6; channel <= 17; ++channel)
+        CheckNear(channels[channel], 0.0f);
+    CheckNear(channels[2], -99.0f);
+    CheckNear(channels[18], -99.0f);
+    state.torque = INFINITY;
+    AxisPidLiteVofaDisabled(&axis, &state);
+    CheckNear(channels[5], -999999.0f);
+    axis.vofa_enable = false;
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[10], 0.0f);
+}
+
 /** @brief 检查无前馈时的零力矩、脉冲时序以及失能后重新等待和取起点。 */
 static void TestPulseRestart(void)
 {
@@ -428,6 +486,7 @@ static void TestFrequencyAmplitudes(void)
     AxisPidLite_Init_Config_s config = {
         .loop = AXIS_PID_LITE_OPEN,
         .excitation = AXIS_LITE_EXC_TORQUE_MULTISINE,
+        .vofa_enable = true,
         .multi_sine_params = {.amplitude_start = 0.3f, .amplitude_end = 0.1f, .duration = 1.0f, .num_freqs = 3},
         .sine_sweep_params =
             {.start_freq = 1.0f, .freq_step = 1.0f, .amplitude_start = 0.3f, .amplitude_end = 0.1f, .duration = 1.0f, .interval = 0.5f, .num_freqs = 3},
@@ -442,12 +501,14 @@ static void TestFrequencyAmplitudes(void)
         CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.3f * sinf(phase) + 0.2f * sinf(2.0f * phase) + 0.1f * sinf(3.0f * phase));
     }
     config.excitation = AXIS_LITE_EXC_TORQUE_SINE_SWEEP;
+    CheckNear(channels[14], 1.0f);
     assert(AxisPidLiteInit(&axis, &config) == 0);
     AxisPidLiteCalculate(&axis, &state, NULL);
     now_us += 125000;
     CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.3f * sinf(M_PI / 4.0f));
     now_us += 1500000;
     CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.2f);
+    CheckNear(channels[14], 2.0f);
     now_us += 1500000;
     CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.1f * sinf(3.0f * M_PI / 4.0f));
     now_us += 1500000;
@@ -461,6 +522,7 @@ static void TestVelocityCv(void)
     const AxisPidLite_Init_Config_s config = {
         .loop = AXIS_PID_LITE_VELOCITY,
         .excitation = AXIS_LITE_EXC_CV,
+        .vofa_enable = true,
         .friction_cv_params = {.speeds = {1.0f, 2.0f}, .num_speeds = 2, .limit_min = -0.2f, .limit_max = 0.2f},
         .vel_pid = {.kp = 1.0f, .ki = 1.0f},
     };
@@ -479,6 +541,7 @@ static void TestVelocityCv(void)
     state.position = -0.2f;
     AxisPidLiteCalculate(&axis, &state, NULL);
     CheckNear(axis.vel_pid.error, 2.0f);
+    CheckNear(channels[14], 2.0f);
     AxisPidLiteResetFeedback(&axis);
     state.position = 0.0f;
     CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 1.0f);
@@ -514,7 +577,7 @@ static void TestJerkRoundTrip(void)
         .loop = AXIS_PID_LITE_OPEN,
         .ff_mask = AXIS_LITE_FF_INERTIA,
         .params.inertia = 2.0f,
-        .vofa_enable = AXIS_PID_LITE_VOFA_BASE,
+        .vofa_enable = true,
         .jerk_params = {.position_min = -0.1f, .position_max = 0.3f, .hold_s = 0.2f, .num_levels = 1,
                         .levels = {{.vmax = 0.25f, .amax = 1.0f, .jmax = 10.0f}}},
     };
@@ -549,7 +612,7 @@ static void TestJerkLevels(void)
         .loop = AXIS_PID_LITE_OPEN,
         .ff_mask = AXIS_LITE_FF_INERTIA | AXIS_LITE_FF_DELAY,
         .params = {.inertia = 1.0f, .feedforward_delay_s = 0.05f},
-        .vofa_enable = AXIS_PID_LITE_VOFA_BASE,
+        .vofa_enable = true,
         .jerk_params = {.position_min = -0.1f, .position_max = 0.3f, .hold_s = 0.2f, .num_levels = 2,
                         .levels = {{.vmax = 0.1f, .amax = 0.5f, .jmax = 5.0f, .cycles = 2},
                                    {.vmax = 0.25f, .amax = 1.0f, .jmax = 10.0f}}},
@@ -557,6 +620,7 @@ static void TestJerkLevels(void)
     const AxisLiteState_s state = {.position = 0.1f};
     assert(AxisPidLiteInit(&axis, &config) == 0);
     CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.25f);
+    CheckNear(channels[14], 0.0f);
     const uint64_t start = now_us + (uint64_t)lroundf(1e6f * (axis.jerk_entry.total + config.jerk_params.hold_s));
     const uint64_t second = start + 4u * axis.jerk_leg_us[0];
     const uint64_t restart = second + 2u * axis.jerk_leg_us[1];
@@ -566,12 +630,14 @@ static void TestJerkLevels(void)
     assert(axis.jerk_level_index == 0);
     now_us = second - 25000;
     CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), -0.25f);
+    CheckNear(channels[14], 1.0f);
     assert(axis.jerk_level_index == 0);
     CheckNear(channels[4], 0.3f);
     CheckNear(channels[5], 0.0f);
     CheckNear(channels[6], 0.0f);
     now_us = second;
     CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), -0.5f);
+    CheckNear(channels[14], 2.0f);
     assert(axis.jerk_level_index == 1);
     CheckNear(channels[4], 0.3f);
     now_us = second + axis.jerk_leg_us[1];
@@ -607,7 +673,7 @@ static void TestLqrDesign(void)
         .lqr = {.sample_period_s = 0.002f, .q_position = 900.0f, .q_speed = 0.1f, .q_integral = 3600.0f, .r_torque = 1.0f, .integral_limit_nm = 0.25f},
         .pos_pid.kp = 500.0f,
         .vel_pid.kp = 100.0f,
-        .vofa_enable = AXIS_PID_LITE_VOFA_BASE,
+        .vofa_enable = true,
     };
     const AxisLiteState_s state = {.position = 0.4f, .speed = -0.2f};
     const AxisLiteRef_s ref = {.position = 0.3f, .speed = 0.4f, .acceleration = 2.0f};
@@ -620,7 +686,7 @@ static void TestLqrDesign(void)
     {
         now_us += 2000;
         CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), (feedback + 0.37f) / 2.0f);
-        CheckNear(channels[10], 0.0f);
+        CheckNear(channels[10], 0.04f);
         CheckNear(channels[11], feedback);
         assert(!axis.pid_seeded);
     }
@@ -649,7 +715,7 @@ static void TestLqiTracking(void)
         .lqr = {.sample_period_s = 0.002f, .q_position = 625.0f, .q_speed = 0.1f, .q_integral = 2500.0f, .r_torque = 1.0f, .integral_limit_nm = 0.2f},
         .error_normalize_enable = 1,
         .error_normalize_range = M_2PI,
-        .vofa_enable = AXIS_PID_LITE_VOFA_BASE,
+        .vofa_enable = true,
     };
     const AxisLiteState_s state = {.position = -2.0f * (M_PI - 0.125f)};
     AxisLiteRef_s ref = {.position = -M_PI + 0.125f};
@@ -673,9 +739,9 @@ static void TestLqiTracking(void)
         now_us += 2000;
         AxisPidLiteCalculate(&axis, &state, &ref);
         if (step == 1)
-            CheckNear(channels[10], 0.0005f * axis.lqr.gain[2]);
+            CheckNear(axis.lqr.integral_before, -0.0005f);
     }
-    CheckNear(channels[10], 0.2f);
+    CheckNear(-axis.lqr.gain[2] * axis.lqr.integral_before, 0.2f);
     CheckNear(channels[11], proportional + 0.2f);
     ref.position = M_PI - 0.25f;
     ref.speed = 10.0f;
@@ -763,6 +829,7 @@ static void TestLqiExcitation(void)
 
 int main(void)
 {
+    TestVofaFrame();
     TestLqrDesign();
     TestLqiTracking();
     TestLqiBackCalculation();
