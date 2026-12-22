@@ -96,6 +96,7 @@ typedef struct
     float storage[LIB_LQR_RUNTIME_SIZE(1, 1)]; // 单输入、至多一个积分通道的工作区，LQI 时首项是积分状态
     float integral_limit_rad_s;                // 由力矩上限除以 |Ki| 换算得到的积分上限 (rad·s)
     float integral_before;                     // 本拍输出使用的积分状态，最终力矩饱和时用于撤回新增积分
+    bool integral_updated;                     // 本拍执行了 LQI 积分，等待期和闭环首拍不参与反算
     float feedback_torque;                     // 本拍状态反馈力矩 (Nm)，不含模型前馈和力矩激励
     uint32_t iterations;                       // 初始化时 Riccati 求解迭代次数，便于调试
 } AxisLiteLqr_s;
@@ -132,15 +133,26 @@ typedef struct
     float interval;  // 相邻脉冲之间的等待时间 (s)，0 表示连续给定恒力矩
 } AxisLitePulseParam_s;
 
-/** @brief 限 jerk 往返参考，先从延时结束时的实测角平滑到上端点，再在两个绝对位置之间往返。 */
+/** @brief 每轴最多预规划的往返档数，所有档位共享两端点。 */
+#define AXIS_LITE_JERK_MAX_LEVELS 8
+
+/** @brief 一档静止到静止的运动约束，跑完指定往返次数后在上端点换档。 */
+typedef struct
+{
+    float vmax;      // 速度上限 (rad/s)
+    float amax;      // 加速度上限 (rad/s²)
+    float jmax;      // jerk 上限 (rad/s³)
+    uint16_t cycles; // 上端→下端→上端算一次完整往返，省略或 0 表示一次
+} AxisLiteJerkLevel_s;
+
+/** @brief 限 jerk 往返参考，先用首档从实测角走到上端点，再逐档往返，末档结束后循环。 */
 typedef struct
 {
     float position_min; // 下端点 (rad)，与输出侧位置反馈同坐标系
     float position_max; // 上端点 (rad)，须大于下端点
-    float vmax;         // 速度上限 (rad/s)
-    float amax;         // 加速度上限 (rad/s²)
-    float jmax;         // jerk 上限 (rad/s³)
     float hold_s;       // 每端停留时间 (s)
+    uint8_t num_levels; // 有效档数，1～AXIS_LITE_JERK_MAX_LEVELS，单档填 1
+    AxisLiteJerkLevel_s levels[AXIS_LITE_JERK_MAX_LEVELS]; // 各档独立约束与往返次数，按数组顺序循环
 } AxisLiteJerkParam_s;
 
 /*============================================
@@ -184,11 +196,11 @@ typedef struct
 /*============================================
  *              正弦参数结构体
  *============================================*/
-/** @brief 以激励开始时的实测角为中心生成正弦位置参考，速度和加速度由解析求导得到。 */
+/** @brief 等待结束首拍以实测角为静止端点，按 p0 + A(1 − cos(ωt)) 运动。 */
 typedef struct
 {
     float freq;      // 频率 (Hz)
-    float amplitude; // 位置振幅 (rad)
+    float amplitude; // 有符号振幅 (rad)，另一端点为 p0 + 2A
 } SineParam_s;
 
 /*============================================
@@ -309,8 +321,11 @@ typedef struct
     AxisLitePulseParam_s pulse_params; // 周期力矩脉冲
     AxisLiteJerkParam_s jerk_params;   // 限 jerk 往返参数
 #ifdef LIB_TRAJ_USED
-    LibTraj_Traj_s jerk_plan;  // 两端点之间的单程轨迹，回程镜像复用
-    LibTraj_Traj_s jerk_entry; // 每次使能后从实际位置到上端点的首段轨迹
+    LibTraj_Traj_s jerk_plan[AXIS_LITE_JERK_MAX_LEVELS]; // 初始化预规划各档单程轨迹，回程镜像复用
+    LibTraj_Traj_s jerk_entry;                           // 每次使能后从实际位置到上端点的首段轨迹
+    uint64_t jerk_leg_us[AXIS_LITE_JERK_MAX_LEVELS];     // 各档单程时间，含终点停留 (μs)
+    uint64_t jerk_period_us;                             // 全部档位总周期，不含首次进场 (μs)
+    uint8_t jerk_level_index;                            // 当前参考档号，从 0 开始，预览不改变档号
 #endif
     float injection_torque;               // 本拍附加力矩 (Nm)，不计入模型前馈
     AxisLiteParams_s params;              // 轴参数
@@ -327,6 +342,7 @@ typedef struct
 #endif
     uint32_t delay_ms;            // 每次使能后的启动等待时间 (ms)，EXTERNAL 不等待
     uint64_t init_time_us;        // 本次使能后首次调用 Calculate 的时间戳 (μs)
+    uint64_t sine_start_us;       // 等待结束后实际开始正弦的首拍时间戳 (μs)
     uint64_t last_calc_us;        // 上次计算时间戳 (us)，用于自动计算 dt
     uint8_t init_flag;            // init_time_us 初始化标志，0=未初始化
     uint8_t calc_flag;            // last_calc_us 初始化标志，0=首帧 dt=0

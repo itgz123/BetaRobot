@@ -68,11 +68,32 @@ static float FilterTorque(AxisNotch_s *filter, float input)
 }
 
 #ifdef LIB_TRAJ_USED
-/** @brief 规划静止到静止的单程轨迹，首段和循环段共用同一组运动约束。 */
-static bool PlanJerkLeg(LibTraj_Traj_s *plan, const AxisLiteJerkParam_s *motion, float start, float end)
+/** @brief 按指定档位的 V/A/J 约束规划静止到静止的单程轨迹。 */
+static bool PlanJerkLeg(LibTraj_Traj_s *plan, const AxisLiteJerkLevel_s *motion, float start, float end)
 {
     const LibTrajJerkPlan_Request_s request = {.p0 = start, .p1 = end, .vmax = motion->vmax, .amax = motion->amax, .jmax = motion->jmax};
     return LibTrajJerkPlan(plan, &request) == LIB_TRAJ_JERK_PLAN_OK;
+}
+
+/** @brief 初始化时规划各档完整单程并缓存微秒周期，换档和延迟预览只查轨迹。 */
+static bool InitJerk(AxisPidLiteInstance *inst)
+{
+    AxisLiteJerkParam_s *motion = &inst->jerk_params;
+    if (!Lib_Math_IsFinite(motion->hold_s) || motion->hold_s < 0.0f || motion->position_min >= motion->position_max ||
+        motion->num_levels == 0 || motion->num_levels > AXIS_LITE_JERK_MAX_LEVELS)
+        return false;
+    for (uint8_t index = 0; index < motion->num_levels; ++index)
+    {
+        AxisLiteJerkLevel_s *level = &motion->levels[index];
+        LibTraj_Traj_s *plan = &inst->jerk_plan[index];
+        if (!PlanJerkLeg(plan, level, motion->position_min, motion->position_max) || plan->total <= 0.0f)
+            return false;
+        if (level->cycles == 0)
+            level->cycles = 1;
+        inst->jerk_leg_us[index] = (uint64_t)((plan->total + motion->hold_s) * 1e6f + 0.5f);
+        inst->jerk_period_us += 2u * inst->jerk_leg_us[index] * level->cycles;
+    }
+    return inst->jerk_period_us > 0;
 }
 #endif
 
@@ -107,10 +128,10 @@ static bool InitLqr(AxisLiteLqr_s *axis, const AxisPidLite_Init_Config_s *cfg)
     double workspace[LIB_LQR_SOLVER_SIZE(3, 1)];
     if (LibLqrSolveGain(&model, &design, workspace, LIB_LQR_SOLVER_SIZE(3, 1), axis->gain, &axis->iterations) != LIB_LQR_OK)
         return false;
+    if (integral && axis->gain[2] == 0.0f)
+        return false;
     if (integral && weights->integral_limit_nm > 0.0f)
     {
-        if (axis->gain[2] == 0.0f)
-            return false;
         axis->integral_limit_rad_s = weights->integral_limit_nm / Lib_Math_Fabs(axis->gain[2]);
         model.integral_limit = &axis->integral_limit_rad_s;
     }
@@ -122,6 +143,7 @@ static void ResetLqr(AxisLiteLqr_s *axis)
 {
     LibLqrReset(&axis->controller);
     axis->integral_before = 0.0f;
+    axis->integral_updated = false;
     axis->feedback_torque = 0.0f;
 }
 #endif
@@ -155,9 +177,7 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
     if (cfg->excitation == AXIS_LITE_EXC_JERK)
     {
 #ifdef LIB_TRAJ_USED
-        const AxisLiteJerkParam_s *motion = &cfg->jerk_params;
-        if (!Lib_Math_IsFinite(motion->hold_s) || motion->hold_s < 0.0f || motion->position_min >= motion->position_max ||
-            !PlanJerkLeg(&inst->jerk_plan, motion, motion->position_min, motion->position_max) || inst->jerk_plan.total <= 0.0f)
+        if (!InitJerk(inst))
             return -1;
 #else
         return -1;
@@ -458,6 +478,9 @@ void AxisPidLiteResetFeedback(AxisPidLiteInstance *inst)
     inst->calc_flag = 0;
     inst->init_flag = 0;
     inst->friction_cv_flag = 0;
+#ifdef LIB_TRAJ_USED
+    inst->jerk_level_index = 0;
+#endif
     inst->injection_torque = 0.0f;
     inst->notch.seeded = false;
 }
@@ -468,7 +491,7 @@ static float AxisGearRatio(const AxisPidLiteInstance *inst)
     return Lib_Math_IsFinite(gear) && gear != 0.0f ? gear : 1.0f;
 }
 
-/** @brief 按电机侧实际限幅结果进行抗饱和；LQI 只撤回会使饱和加重的位置积分增量。 */
+/** @brief LQI 输出用更新前的积分，先撤回加深饱和的增量，再将本拍轴侧力矩残差按 −Ki 反算到下拍积分。 */
 float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float motor_limit, float backcalc_gain)
 {
     if (inst == NULL || !Lib_Math_IsFinite(requested) || !Lib_Math_IsFinite(motor_limit) || motor_limit < 0.0f)
@@ -481,9 +504,20 @@ float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float m
     if (inst->loop == AXIS_PID_LITE_LQI)
     {
         AxisLiteLqr_s *axis = &inst->lqr;
-        const float delta_torque = -axis->gain[2] * (axis->storage[0] - axis->integral_before);
-        if ((requested - applied) * gear * delta_torque > 0.0f)
+        if (!axis->integral_updated)
+            return applied;
+        const float residual = (applied - requested) * gear;
+        const float integral_gain = -axis->gain[2];
+        const float delta_torque = integral_gain * (axis->storage[0] - axis->integral_before);
+        if (residual * delta_torque < 0.0f)
             axis->storage[0] = axis->integral_before;
+        if (Lib_Math_IsFinite(backcalc_gain) && backcalc_gain > 0.0f)
+        {
+            const float fraction = Lib_Math_Clamp(backcalc_gain * axis->controller.cfg.dt, 0.0f, 1.0f);
+            axis->storage[0] += fraction * residual / integral_gain;
+            if (axis->integral_limit_rad_s > 0.0f)
+                axis->storage[0] = Lib_Math_Clamp(axis->storage[0], -axis->integral_limit_rad_s, axis->integral_limit_rad_s);
+        }
         return applied;
     }
 #endif
@@ -506,7 +540,7 @@ static float CalcVelocityTorque(AxisPidLiteInstance *inst, float vel_set, float 
 
 #ifdef LIB_LQR_USED
 /** @brief 用当前拍位置、速度误差计算负反馈，环绕轴先取最短角差；仅 LQI 令 z[k+1] = z[k] + dt·位置误差。 */
-static float CalcLqrTorque(AxisPidLiteInstance *inst, float angle, float speed, float ref_pos, float ref_vel)
+static float CalcLqrTorque(AxisPidLiteInstance *inst, float angle, float speed, float ref_pos, float ref_vel, float dt)
 {
     AxisLiteLqr_s *axis = &inst->lqr;
     float error[] = {angle - ref_pos, speed - ref_vel};
@@ -522,6 +556,9 @@ static float CalcLqrTorque(AxisPidLiteInstance *inst, float angle, float speed, 
         ResetLqr(axis);
         return inst->params.gravity_ff;
     }
+    axis->integral_updated = inst->loop == AXIS_PID_LITE_LQI && dt > 0.0f;
+    if (inst->loop == AXIS_PID_LITE_LQI && !axis->integral_updated)
+        axis->storage[0] = axis->integral_before;
     return inst->params.total_ff + axis->feedback_torque;
 }
 #endif
@@ -533,7 +570,7 @@ static float CalcClosedLoop(AxisPidLiteInstance *inst, float angle, float speed,
         return inst->params.total_ff;
 #ifdef LIB_LQR_USED
     if (inst->loop == AXIS_PID_LITE_LQR || inst->loop == AXIS_PID_LITE_LQI)
-        return CalcLqrTorque(inst, angle, speed, ref_pos, ref_vel);
+        return CalcLqrTorque(inst, angle, speed, ref_pos, ref_vel, dt);
 #endif
 
     const bool parallel = inst->loop == AXIS_PID_LITE_PARALLEL;
@@ -579,34 +616,48 @@ static float GenerateChirpTorque(const ChirpParam_s *params, float time_s)
     return amplitude * Lib_Math_Sin(phase);
 }
 
-/** @brief 以激励起点为中心，解析计算同一时刻的正弦位置、速度和加速度。 */
+/** @brief 等待结束时从实测角零速起步，正常采样和延迟预览共用同一相位。 */
 static AxisLiteRef_s SineReference(const AxisPidLiteInstance *inst, float time_s)
 {
     const float omega = M_2PI * inst->sine_params.freq;
+    const float amplitude = inst->sine_params.amplitude;
     float sine, cosine;
     Lib_Math_SinCos(omega * time_s, &sine, &cosine);
-    const float offset = inst->sine_params.amplitude * sine;
-    return (AxisLiteRef_s){
-        .position = inst->base_angle + offset, .speed = inst->sine_params.amplitude * omega * cosine, .acceleration = -omega * omega * offset};
+    return (AxisLiteRef_s){.position = inst->base_angle + amplitude * (1.0f - cosine),
+                           .speed = amplitude * omega * sine,
+                           .acceleration = amplitude * omega * omega * cosine};
 }
 
 #ifdef LIB_TRAJ_USED
-/** @brief 先从使能等待结束时的实际角度走到上端点，再在两个端点间循环，预览可跨越换向点。 */
-static AxisLiteRef_s JerkReference(const AxisPidLiteInstance *inst, uint64_t elapsed_us)
+/** @brief 按绝对时间查进场段或循环档位。level_index 为空时只预览，不改变当前档位。 */
+static AxisLiteRef_s JerkReference(const AxisPidLiteInstance *inst, uint64_t elapsed_us, uint8_t *level_index)
 {
     const AxisLiteJerkParam_s *motion = &inst->jerk_params;
     const uint64_t entry_us = (uint64_t)((inst->jerk_entry.total + motion->hold_s) * 1e6f + 0.5f);
     const LibTraj_Traj_s *plan = &inst->jerk_entry;
-    float local = (float)elapsed_us * 1e-6f;
+    uint8_t index = 0;
     bool returning = false;
     if (elapsed_us >= entry_us)
     {
-        plan = &inst->jerk_plan;
-        const float leg = plan->total + motion->hold_s;
-        const float phase = CycleTime(elapsed_us - entry_us, 2.0f * leg);
-        returning = phase < leg;
-        local = returning ? phase : phase - leg;
+        elapsed_us = (elapsed_us - entry_us) % inst->jerk_period_us;
+        while (index + 1u < motion->num_levels)
+        {
+            const uint64_t duration_us = 2u * inst->jerk_leg_us[index] * motion->levels[index].cycles;
+            if (elapsed_us < duration_us)
+                break;
+            elapsed_us -= duration_us;
+            ++index;
+        }
+        plan = &inst->jerk_plan[index];
+        const uint64_t leg_us = inst->jerk_leg_us[index];
+        elapsed_us %= 2u * leg_us;
+        returning = elapsed_us < leg_us;
+        if (!returning)
+            elapsed_us -= leg_us;
     }
+    if (level_index != NULL)
+        *level_index = index;
+    const float local = (float)elapsed_us * 1e-6f;
     if (local >= plan->total)
         return (AxisLiteRef_s){.position = returning ? motion->position_min : motion->position_max};
     LibTraj_Output_s sample;
@@ -655,7 +706,7 @@ static AxisLiteRef_s GenerateReference(AxisPidLiteInstance *inst, const AxisLite
         return SineReference(inst, (float)elapsed_us * 1e-6f);
     case AXIS_LITE_EXC_JERK:
 #ifdef LIB_TRAJ_USED
-        return JerkReference(inst, elapsed_us);
+        return JerkReference(inst, elapsed_us, &inst->jerk_level_index);
 #else
         break;
 #endif
@@ -673,7 +724,7 @@ static AxisLiteRef_s PreviewReference(const AxisPidLiteInstance *inst, AxisLiteR
         return SineReference(inst, (float)elapsed_us * 1e-6f + preview);
 #ifdef LIB_TRAJ_USED
     if (inst->excitation == AXIS_LITE_EXC_JERK)
-        return JerkReference(inst, elapsed_us + (uint64_t)(preview * 1e6f + 0.5f));
+        return JerkReference(inst, elapsed_us + (uint64_t)(preview * 1e6f + 0.5f), NULL);
 #endif
     const float delta_acc = target.jerk * preview;
     target.speed += (target.acceleration + 0.5f * delta_acc) * preview;
@@ -715,14 +766,16 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         {
             inst->base_angle = angle;
             inst->cv_position = angle;
+            inst->sine_start_us = now_us;
 #ifdef LIB_TRAJ_USED
-            if (inst->excitation == AXIS_LITE_EXC_JERK && !PlanJerkLeg(&inst->jerk_entry, &inst->jerk_params, angle, inst->jerk_params.position_max))
+            if (inst->excitation == AXIS_LITE_EXC_JERK && !PlanJerkLeg(&inst->jerk_entry, &inst->jerk_params.levels[0], angle, inst->jerk_params.position_max))
                 return inst->params.gravity_ff / gear;
 #endif
         }
         const float dt = CalcDt(inst, now_us);
-        target = GenerateReference(inst, ref, angle, elapsed_us - delay_us, dt);
-        const AxisLiteRef_s predicted = PreviewReference(inst, target, elapsed_us - delay_us);
+        const uint64_t motion_us = inst->excitation == AXIS_LITE_EXC_SINE ? now_us - inst->sine_start_us : elapsed_us - delay_us;
+        target = GenerateReference(inst, ref, angle, motion_us, dt);
+        const AxisLiteRef_s predicted = PreviewReference(inst, target, motion_us);
         CalcFeedforward(inst, predicted.acceleration, predicted.speed);
         output = CalcClosedLoop(inst, angle, speed, target.position, target.speed, dt) + inst->injection_torque;
     }

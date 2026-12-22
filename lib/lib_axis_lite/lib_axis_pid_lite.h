@@ -44,11 +44,11 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
 void AxisPidLiteResetFeedback(AxisPidLiteInstance *inst);
 
 /**
- * @brief 限制电机侧请求力矩，饱和时修正速度 PID 积分或撤回加剧饱和的 LQI 位置积分增量。
+ * @brief 限制电机侧请求力矩，饱和时对速度 PID 或 LQI 做条件积分和反算抗饱和。
  * @param inst 单轴控制实例
  * @param requested AxisPidLiteCalculate 返回的电机侧请求力矩 (Nm)
  * @param motor_limit 电机侧力矩绝对值上限 (Nm)
- * @param backcalc_gain 速度 PID 反算增益 (1/s)，LQI 只做条件积分，不使用此参数
+ * @param backcalc_gain 速度 PID 或 LQI 的反算增益 (1/s)，0 只做条件积分
  * @return 限幅后的电机侧力矩 (Nm)
  */
 float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float motor_limit, float backcalc_gain);

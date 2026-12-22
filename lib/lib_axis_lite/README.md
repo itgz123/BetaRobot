@@ -54,8 +54,21 @@
 | `TORQUE_MULTISINE` | `MULTISINE` | 同时叠加 `num_freqs` 个正弦，频率为 `1/duration` 到 `num_freqs/duration` 的整数倍频点，按 `duration` 重复。单项振幅不是合力矩峰值。 |
 | `TORQUE_SINE_SWEEP` | `SINE_SWEEP` | 每次一个频率 `start_freq + i × freq_step`，每点持续 `duration`，然后停 `interval`。最后一个频点同样停 `interval`，再回到第一点。 |
 | `CV` | `CV` | `speeds` 填正速度列表，`num_speeds` 填有效档数（1～16）。每档先正后负，负向结束切到下一档，末档后回首档。Pitch 按实测世界角 `limit_min/max` 换向，Yaw 按单向累计 `turns` 圈换向。速度直接反号，加速度参考置零，位置参考按速度积分。 |
-| `SINE` | `TUNE_FREQ_HZ`、`TUNE_AMP_RAD` | 绕起始角做正弦位置运动，解析生成速度和加速度，连续重复。速度峰值 `Aω`，加速度峰值 `Aω²`；首拍速度不为零。 |
-| `JERK` | `JERK` | `position_min`、`position_max` 是与反馈同坐标系的绝对参考端点。等待结束后从实测位置平滑走到上端点，再向下端点、上端点循环往返。每端等待 `hold_s`，运动约束 `vmax/amax/jmax`。两个端点不限制开环下的实际位置。 |
+| `SINE` | `TUNE_FREQ_HZ`、`TUNE_AMP_RAD` | 每次等待结束首拍取 `t=0`、实测角 `p0`，参考为 `p0 + A(1 − cos(ωt))`。首拍速度为零，加速度为 `Aω²`，另一端点是 `p0 + 2A`，不是 `p0 + A`。 |
+| `JERK` | `JERK` | `position_min`、`position_max` 是与反馈同坐标系的绝对参考端点。等待结束后用首档从实测位置走到上端点，再按档位往返。每端停留 `hold_s`，末档完成后回首档，直到失能。两个端点不限制开环下的实际位置。 |
+
+`JERK` 的 `num_levels` 填 1～8，单档也用 `levels[0]`。每档独立填 `vmax`、`amax`、`jmax` 和 `cycles`（省略或 0 按一次）。上端→下端→上端算一次，进场不计数。各档单程在初始化时规划，换档不重新规划；延迟预览可以跨档，不改变本拍 `jerk_level_index`（从 0 开始）。例如：
+
+```c
+.jerk_params = {
+    .position_min = 0.0f, .position_max = 0.15f, .hold_s = 0.5f,
+    .num_levels = 2,
+    .levels = {
+        {.vmax = 0.10f, .amax = 1.0f, .jmax = 12.0f, .cycles = 2},
+        {.vmax = 0.25f, .amax = 1.0f, .jmax = 12.0f, .cycles = 3},
+    },
+},
+```
 
 `MULTISINE` 和 `SINE_SWEEP` 的振幅按频点序号从 `amplitude_start` 线性插值到 `amplitude_end`。例如 3 个频点，首末分别填 0.03、0.01 Nm，中间为 0.02 Nm。等幅时两者填相同值；末值为 0 表示衰减到零，只有一个频点时只用首值。
 
@@ -75,7 +88,9 @@ z[k+1] = z[k] + T·eθ        仅 LQI，LQR 不含积分状态和 Ki 项
 τ合计 = τ反馈 + τ模型前馈 + τ激励
 ```
 
-沿用 `qc_open/gimbal` 实际非零的单轴反馈项，不对速度差分做加速度反馈，不引入 LESO。参考加速度只通过原来的惯量前馈生效。LQI 的 `integral_limit_nm` 直接限制积分项力矩，0 表示不单独限制。最终电机力矩饱和时，只撤回使饱和加深的积分增量，允许反向退积分；失能清空积分。刚体模型不含延迟和机械共振，切换前应先用小行程闭环验证。
+沿用 `qc_open/gimbal` 实际非零的单轴反馈项，不对速度差分做加速度反馈，不引入 LESO。参考加速度只通过原来的惯量前馈生效。LQI 等待期和每次闭环首拍不积分、不反算，失能清空积分。`integral_limit_nm` 直接限制积分项力矩，0 表示不单独限制。
+
+最终电机力矩饱和时，先撤回使饱和加深的积分增量，保留反向退积分。`*_VEL_KAW > 0` 时，再把电机侧残差换算到轴侧，按 `z += min(Kaw·T, 1) · (applied − requested) · gear_ratio / (−Ki)` 修正下拍积分并重新限幅。即使位置误差已经为零，也可以释放过量积分。`Kaw = 0` 时只做条件积分。刚体模型不含延迟和机械共振，切换前应先用小行程闭环验证。
 
 ## 力矩陷波器
 
