@@ -135,24 +135,32 @@ static void LipmCholeskySolveEq(lib_ipm_real_t *l,
     }
 }
 
-static void LipmEvalEquality(const LibIpmProblem_s *p, const lib_ipm_real_t *x,
-                             lib_ipm_real_t *h, lib_ipm_real_t (*J)[LIB_IPM_MAX_VAR])
+static void LipmEvaluate(const LibIpmProblem_s *problem, const lib_ipm_real_t *point, LibIpmWorkspace_s *ws)
 {
-    if (p->meq == 0u)
+    problem->grad(problem->ctx, point, ws->grad);
+    if (ws->meq != 0u)
     {
-        return;
+        problem->eq(problem->ctx, point, ws->h, ws->J);
     }
-    p->eq(p->ctx, x, h, J);
-}
-
-static void LipmEvalInequality(const LibIpmProblem_s *p, const lib_ipm_real_t *x,
-                               lib_ipm_real_t *g, lib_ipm_real_t (*Jg)[LIB_IPM_MAX_VAR])
-{
-    if (p->mineq == 0u)
+    if (ws->mineq != 0u)
     {
-        return;
+        problem->ineq(problem->ctx, point, ws->g, ws->Jg);
     }
-    p->ineq(p->ctx, x, g, Jg);
+    memcpy(ws->rdual, ws->grad, ws->n * sizeof(ws->grad[0]));
+    for (int row = 0; row < ws->meq; ++row)
+    {
+        for (int col = 0; col < ws->n; ++col)
+        {
+            ws->rdual[col] += ws->J[row][col] * ws->y[row];
+        }
+    }
+    for (int row = 0; row < ws->mineq; ++row)
+    {
+        for (int col = 0; col < ws->n; ++col)
+        {
+            ws->rdual[col] += ws->Jg[row][col] * ws->lam[row];
+        }
+    }
 }
 
 void LibIpmDefaultConfig(LibIpmConfig_s *cfg)
@@ -175,6 +183,13 @@ int8_t LibIpmSolve(LibIpmWorkspace_s *ws,
                    lib_ipm_real_t *x,
                    LibIpmResult_s *result)
 {
+    return LibIpmSolveWithBlock(ws, cfg, problem, x, result, NULL);
+}
+
+int8_t LibIpmSolveWithBlock(LibIpmWorkspace_s *ws, const LibIpmConfig_s *cfg,
+                            const LibIpmProblem_s *problem, lib_ipm_real_t *x,
+                            LibIpmResult_s *result, const LibIpmBlockSolver_s *block)
+{
     if (result != NULL)
     {
         memset(result, 0, sizeof(*result));
@@ -183,7 +198,7 @@ int8_t LibIpmSolve(LibIpmWorkspace_s *ws,
     {
         return LIB_IPM_ERR_ARG;
     }
-    if ((problem->grad == NULL) || (problem->hess == NULL) ||
+    if ((problem->grad == NULL) || (problem->hess == NULL) || (block != NULL && block->solve == NULL) ||
         (problem->n == 0u) || (problem->n > LIB_IPM_MAX_VAR) ||
         (problem->meq > LIB_IPM_MAX_EQ) || (problem->mineq > LIB_IPM_MAX_INEQ) ||
         ((problem->meq > 0u) && (problem->eq == NULL)) ||
@@ -226,43 +241,25 @@ int8_t LibIpmSolve(LibIpmWorkspace_s *ws,
     {
         ws->lam[i] = LIB_IPM_REAL(1.0);
     }
-    LipmEvalInequality(problem, x, ws->g, ws->Jg);
-    for (int i = 0; i < m; i++)
-    {
-        const lib_ipm_real_t neg = -ws->g[i];
-        ws->s[i] = ((neg > LIB_IPM_REAL(0.5)) ? neg : LIB_IPM_REAL(0.5)) + LIB_IPM_REAL(0.5);
-    }
-
     uint8_t converged = 0u;
     uint8_t early_stopped = 0u;
     int it = 0;
-    for (it = 0; it < (int)cfg->max_iter; it++)
+    for (it = 0; ; it++)
     {
-        problem->grad(problem->ctx, x, ws->grad);
-        LipmEvalEquality(problem, x, ws->h, ws->J);
-        if (it != 0)
+        if (block != NULL && block->evaluate != NULL)
         {
-            LipmEvalInequality(problem, x, ws->g, ws->Jg);
+            block->evaluate(problem->ctx, x, ws, (uint8_t)(it == 0));
         }
-
-        for (int i = 0; i < n; i++)
+        else
         {
-            ws->rdual[i] = ws->grad[i];
+            LipmEvaluate(problem, x, ws);
         }
-        for (int j = 0; j < meq; j++)
+        if (it == 0)
         {
-            const lib_ipm_real_t yj = ws->y[j];
-            for (int i = 0; i < n; i++)
+            for (int row = 0; row < m; ++row)
             {
-                ws->rdual[i] += ws->J[j][i] * yj;
-            }
-        }
-        for (int i = 0; i < m; i++)
-        {
-            const lib_ipm_real_t li = ws->lam[i];
-            for (int c = 0; c < n; c++)
-            {
-                ws->rdual[c] += ws->Jg[i][c] * li;
+                const lib_ipm_real_t neg = -ws->g[row];
+                ws->s[row] = LipmMax(neg, LIB_IPM_REAL(0.5)) + LIB_IPM_REAL(0.5);
             }
         }
 
@@ -307,6 +304,10 @@ int8_t LibIpmSolve(LibIpmWorkspace_s *ws,
             break;
         }
 
+        if (it == (int)cfg->max_iter)
+        {
+            break;
+        }
         if ((problem->should_cancel != NULL) && (problem->should_cancel(problem->ctx) != 0u))
         {
             if (result != NULL)
@@ -315,89 +316,95 @@ int8_t LibIpmSolve(LibIpmWorkspace_s *ws,
             }
             return LIB_IPM_CANCELLED;
         }
-        problem->hess(problem->ctx, x, ws->y, ws->lam, (lib_ipm_real_t (*)[LIB_IPM_MAX_VAR])ws->hess);
-        for (int i = 0; i < n; i++)
+        for (int idx = 0; idx < m; ++idx)
         {
-            for (int j = 0; j < n; j++)
-            {
-                if (!LipmFinite(ws->hess[i * (int)LIB_IPM_MAX_VAR + j]))
-                {
-                    if (result != NULL)
-                    {
-                        result->iterations = (uint16_t)it;
-                    }
-                    return LIB_IPM_NUMERIC;
-                }
-            }
+            ws->sinv[idx] = LIB_IPM_REAL(1.0) / ws->s[idx];
+            ws->dvec[idx] = ws->lam[idx] * ws->sinv[idx];
+            ws->rcomp[idx] = ws->lam[idx] * ws->s[idx] - cfg->sigma * mu;
         }
-
-        for (int row = 0; row < n; row++)
+        const uint8_t used_block = (uint8_t)(block != NULL && block->solve(problem->ctx, ws, cfg));
+        if (!used_block)
         {
-            ws->h_solve[row][0] = -ws->rdual[row];
-        }
-        for (int i = 0; i < m; i++)
-        {
-            const lib_ipm_real_t sinv = LIB_IPM_REAL(1.0) / ws->s[i];
-            const lib_ipm_real_t weight = ws->lam[i] * sinv;
-            ws->sinv[i] = sinv;
-            ws->dvec[i] = weight;
-            ws->rcomp[i] = ws->lam[i] * ws->s[i] - cfg->sigma * mu;
-            const lib_ipm_real_t tmp = sinv * ws->rcomp[i] - weight * ws->rineq[i];
-            for (int r = 0; r < n; r++)
-            {
-                const lib_ipm_real_t jr = ws->Jg[i][r];
-                if (jr == LIB_IPM_REAL(0.0))
-                {
-                    continue;
-                }
-                ws->h_solve[r][0] += jr * tmp;
-                const lib_ipm_real_t djr = weight * jr;
-                for (int c = 0; c <= r; c++)
-                {
-                    ws->hess[r * (int)LIB_IPM_MAX_VAR + c] += djr * ws->Jg[i][c];
-                }
-            }
-        }
-        for (int i = 0; i < n; i++)
-        {
-            ws->hess[i * (int)LIB_IPM_MAX_VAR + i] += cfg->hess_reg;
-        }
-
-        uint8_t h_ok = LipmCholeskyFactor(ws->hess, n, LIB_IPM_MAX_VAR, ws->hchol, cfg->chol_eps);
-        if (h_ok == 0u)
-        {
-            lib_ipm_real_t diag_scale = LIB_IPM_REAL(1.0);
+            problem->hess(problem->ctx, x, ws->y, ws->lam, (lib_ipm_real_t (*)[LIB_IPM_MAX_VAR])ws->hess);
             for (int i = 0; i < n; i++)
             {
-                const lib_ipm_real_t d = LIB_IPM_FABS(ws->hess[i * (int)LIB_IPM_MAX_VAR + i]);
-                if (d > diag_scale)
+                for (int j = 0; j < n; j++)
                 {
-                    diag_scale = d;
+                    if (!LipmFinite(ws->hess[i * (int)LIB_IPM_MAX_VAR + j]))
+                    {
+                        if (result != NULL)
+                        {
+                            result->iterations = (uint16_t)it;
+                        }
+                        return LIB_IPM_NUMERIC;
+                    }
                 }
             }
-            const lib_ipm_real_t shifts[5] = {
-                LIB_IPM_REAL(1.0e-6), LIB_IPM_REAL(1.0e-5), LIB_IPM_REAL(1.0e-4),
-                LIB_IPM_REAL(1.0e-3), LIB_IPM_REAL(1.0e-2)};
-            for (int sh = 0; (sh < 5) && (h_ok == 0u); sh++)
+
+            for (int row = 0; row < n; row++)
             {
-                const lib_ipm_real_t delta = shifts[sh] * diag_scale;
+                ws->h_solve[row][0] = -ws->rdual[row];
+            }
+            for (int i = 0; i < m; i++)
+            {
+                const lib_ipm_real_t weight = ws->dvec[i];
+                const lib_ipm_real_t tmp = ws->sinv[i] * ws->rcomp[i] - weight * ws->rineq[i];
+                for (int r = 0; r < n; r++)
+                {
+                    const lib_ipm_real_t jr = ws->Jg[i][r];
+                    if (jr == LIB_IPM_REAL(0.0))
+                    {
+                        continue;
+                    }
+                    ws->h_solve[r][0] += jr * tmp;
+                    const lib_ipm_real_t djr = weight * jr;
+                    for (int c = 0; c <= r; c++)
+                    {
+                        ws->hess[r * (int)LIB_IPM_MAX_VAR + c] += djr * ws->Jg[i][c];
+                    }
+                }
+            }
+            for (int i = 0; i < n; i++)
+            {
+                ws->hess[i * (int)LIB_IPM_MAX_VAR + i] += cfg->hess_reg;
+            }
+
+            uint8_t h_ok = LipmCholeskyFactor(ws->hess, n, LIB_IPM_MAX_VAR, ws->hchol, cfg->chol_eps);
+            if (h_ok == 0u)
+            {
+                lib_ipm_real_t diag_scale = LIB_IPM_REAL(1.0);
                 for (int i = 0; i < n; i++)
                 {
-                    ws->hess[i * (int)LIB_IPM_MAX_VAR + i] += delta;
+                    const lib_ipm_real_t d = LIB_IPM_FABS(ws->hess[i * (int)LIB_IPM_MAX_VAR + i]);
+                    if (d > diag_scale)
+                    {
+                        diag_scale = d;
+                    }
                 }
-                h_ok = LipmCholeskyFactor(ws->hess, n, LIB_IPM_MAX_VAR, ws->hchol, cfg->chol_eps);
+                const lib_ipm_real_t shifts[5] = {
+                    LIB_IPM_REAL(1.0e-6), LIB_IPM_REAL(1.0e-5), LIB_IPM_REAL(1.0e-4),
+                    LIB_IPM_REAL(1.0e-3), LIB_IPM_REAL(1.0e-2)};
+                for (int sh = 0; (sh < 5) && (h_ok == 0u); sh++)
+                {
+                    const lib_ipm_real_t delta = shifts[sh] * diag_scale;
+                    for (int i = 0; i < n; i++)
+                    {
+                        ws->hess[i * (int)LIB_IPM_MAX_VAR + i] += delta;
+                    }
+                    h_ok = LipmCholeskyFactor(ws->hess, n, LIB_IPM_MAX_VAR, ws->hchol, cfg->chol_eps);
+                }
             }
-        }
-        if (h_ok == 0u)
-        {
-            if (result != NULL)
+            if (h_ok == 0u)
             {
-                result->iterations = (uint16_t)it;
+                if (result != NULL)
+                {
+                    result->iterations = (uint16_t)it;
+                }
+                return LIB_IPM_NUMERIC;
             }
-            return LIB_IPM_NUMERIC;
-        }
 
-        LipmCholeskySolveBlock(ws, n, meq);
+            LipmCholeskySolveBlock(ws, n, meq);
+        }
 
         if (meq > 0)
         {
@@ -472,16 +479,31 @@ int8_t LibIpmSolve(LibIpmWorkspace_s *ws,
             }
         }
 
-        for (int i = 0; i < m; i++)
+        if (used_block && block->recover != NULL)
         {
-            lib_ipm_real_t dot = LIB_IPM_REAL(0.0);
-            for (int c = 0; c < n; c++)
+            block->recover(problem->ctx, ws);
+            for (int row = 0; row < m; ++row)
             {
-                dot += ws->Jg[i][c] * ws->dx[c];
+                if (!LipmFinite(ws->ds[row]) || !LipmFinite(ws->dlam[row]))
+                {
+                    if (result != NULL) result->iterations = (uint16_t)it;
+                    return LIB_IPM_NUMERIC;
+                }
             }
-            ws->dlam[i] = -ws->sinv[i] * ws->rcomp[i] +
-                          ws->dvec[i] * ws->rineq[i] + ws->dvec[i] * dot;
-            ws->ds[i] = -ws->rineq[i] - dot;
+        }
+        else
+        {
+            for (int i = 0; i < m; i++)
+            {
+                lib_ipm_real_t dot = LIB_IPM_REAL(0.0);
+                for (int c = 0; c < n; c++)
+                {
+                    dot += ws->Jg[i][c] * ws->dx[c];
+                }
+                ws->dlam[i] = -ws->sinv[i] * ws->rcomp[i] +
+                              ws->dvec[i] * ws->rineq[i] + ws->dvec[i] * dot;
+                ws->ds[i] = -ws->rineq[i] - dot;
+            }
         }
 
         lib_ipm_real_t alpha_p = LIB_IPM_REAL(1.0);
@@ -522,68 +544,6 @@ int8_t LibIpmSolve(LibIpmWorkspace_s *ws,
             {
                 ws->lam[i] = LIB_IPM_REAL(1.0e-12);
             }
-        }
-    }
-
-    if (converged == 0u)
-    {
-        problem->grad(problem->ctx, x, ws->grad);
-        LipmEvalEquality(problem, x, ws->h, ws->J);
-        LipmEvalInequality(problem, x, ws->g, ws->Jg);
-        for (int i = 0; i < n; i++)
-        {
-            ws->rdual[i] = ws->grad[i];
-        }
-        for (int j = 0; j < meq; j++)
-        {
-            const lib_ipm_real_t yj = ws->y[j];
-            for (int i = 0; i < n; i++)
-            {
-                ws->rdual[i] += ws->J[j][i] * yj;
-            }
-        }
-        for (int i = 0; i < m; i++)
-        {
-            const lib_ipm_real_t li = ws->lam[i];
-            for (int c = 0; c < n; c++)
-            {
-                ws->rdual[c] += ws->Jg[i][c] * li;
-            }
-        }
-        lib_ipm_real_t mu_sum = LIB_IPM_REAL(0.0);
-        for (int i = 0; i < m; i++)
-        {
-            ws->rineq[i] = ws->g[i] + ws->s[i];
-            mu_sum += ws->lam[i] * ws->s[i];
-        }
-        const lib_ipm_real_t mu = (m > 0) ? (mu_sum / (lib_ipm_real_t)m) : LIB_IPM_REAL(0.0);
-        lib_ipm_real_t maxres = mu;
-        lib_ipm_real_t primalres = LIB_IPM_REAL(0.0);
-        for (int i = 0; i < n; i++)
-        {
-            maxres = LipmMax(maxres, LIB_IPM_FABS(ws->rdual[i]));
-        }
-        for (int j = 0; j < meq; j++)
-        {
-            const lib_ipm_real_t r = LIB_IPM_FABS(ws->h[j]);
-            maxres = LipmMax(maxres, r);
-            primalres = LipmMax(primalres, r);
-        }
-        for (int i = 0; i < m; i++)
-        {
-            const lib_ipm_real_t r = LIB_IPM_FABS(ws->rineq[i]);
-            maxres = LipmMax(maxres, r);
-            primalres = LipmMax(primalres, r);
-        }
-        if (maxres < cfg->tol)
-        {
-            converged = 1u;
-        }
-        else if ((problem->early_stop != NULL) &&
-                 (problem->early_stop(problem->ctx, x, primalres, cfg->tol) != 0u))
-        {
-            converged = 1u;
-            early_stopped = 1u;
         }
     }
 

@@ -136,6 +136,17 @@ typedef struct
     lib_ipm_real_t dx[LIB_IPM_MAX_VAR];
 } LibIpmWorkspace_s;
 
+typedef struct
+{
+    uint8_t (*solve)(void *ctx, LibIpmWorkspace_s *ws, const LibIpmConfig_s *cfg);
+    void (*recover)(void *ctx, LibIpmWorkspace_s *ws);
+    void (*evaluate)(void *ctx, const lib_ipm_real_t *point, LibIpmWorkspace_s *ws, uint8_t first);
+} LibIpmBlockSolver_s;
+
+int8_t LibIpmSolveWithBlock(LibIpmWorkspace_s *ws, const LibIpmConfig_s *cfg,
+                            const LibIpmProblem_s *problem, lib_ipm_real_t *x,
+                            LibIpmResult_s *result, const LibIpmBlockSolver_s *block);
+
 /** @brief 默认求解器参数（float/double 由配置宏决定） */
 void LibIpmDefaultConfig(LibIpmConfig_s *cfg);
 

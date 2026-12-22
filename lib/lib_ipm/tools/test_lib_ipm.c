@@ -16,7 +16,8 @@
 
 typedef struct
 {
-    uint8_t pad;
+    unsigned evaluations;
+    unsigned initializations;
 } TestCtx_s;
 
 static void test_grad(void *ctx, const lib_ipm_real_t *x, lib_ipm_real_t *grad)
@@ -122,6 +123,26 @@ static uint8_t test_cancel(void *ctx)
     return 1u;
 }
 
+static uint8_t decline_block(void *ctx, LibIpmWorkspace_s *ws, const LibIpmConfig_s *cfg)
+{
+    (void)ctx;
+    (void)cfg;
+    ws->h_solve[0][0] = NAN;
+    return 0u;
+}
+
+static void evaluate_test_problem(void *ctx, const lib_ipm_real_t *point, LibIpmWorkspace_s *ws, uint8_t first)
+{
+    TestCtx_s *counts = ctx;
+    counts->evaluations++;
+    counts->initializations += first;
+    test_grad(ctx, point, ws->grad);
+    test_eq(ctx, point, ws->h, ws->J);
+    test_ineq(ctx, point, ws->g, ws->Jg);
+    ws->rdual[0] = ws->grad[0] + ws->y[0] + ws->lam[0];
+    ws->rdual[1] = ws->grad[1] + ws->y[0];
+}
+
 int main(void)
 {
     LibIpmWorkspace_s ws;
@@ -129,7 +150,7 @@ int main(void)
     LibIpmProblem_s problem;
     LibIpmResult_s result;
     lib_ipm_real_t x[2] = {LIB_IPM_REAL(0.5), LIB_IPM_REAL(0.5)};
-    const TestCtx_s ctx = {0};
+    TestCtx_s ctx = {0};
 
     LibIpmDefaultConfig(&cfg);
     cfg.tol = LIB_IPM_REAL(1.0e-6);
@@ -160,6 +181,25 @@ int main(void)
     printf("lib_ipm: ret=%d conv=%u it=%u x=(%.6f, %.6f) tol=%.1e\n",
            (int)ret, (unsigned)result.converged, (unsigned)result.iterations,
            (double)x[0], (double)x[1], (double)cfg.tol);
+    const LibIpmBlockSolver_s block = {.solve = decline_block};
+    lib_ipm_real_t fallback[2] = {LIB_IPM_REAL(0.5), LIB_IPM_REAL(0.5)};
+    if (LibIpmSolveWithBlock(&ws, &cfg, &problem, fallback, NULL, &block) != LIB_IPM_OK ||
+        fallback[0] != x[0] || fallback[1] != x[1])
+    {
+        fprintf(stderr, "lib_ipm: dense fallback failed\n");
+        return 1;
+    }
+    const LibIpmBlockSolver_s fused = {.solve = decline_block, .evaluate = evaluate_test_problem};
+    LibIpmConfig_s limited = cfg;
+    limited.max_iter = result.iterations;
+    lib_ipm_real_t point[2] = {LIB_IPM_REAL(0.5), LIB_IPM_REAL(0.5)};
+    if (LibIpmSolveWithBlock(&ws, &limited, &problem, point, NULL, &fused) != LIB_IPM_OK ||
+        ctx.initializations != 1u || ctx.evaluations != (unsigned)limited.max_iter + 1u ||
+        point[0] != x[0] || point[1] != x[1])
+    {
+        fprintf(stderr, "lib_ipm: fused evaluation, final residual or dense fallback failed\n");
+        return 1;
+    }
     if (!test_block_solve(&ws, &cfg))
     {
         fprintf(stderr, "lib_ipm: multi-RHS or unconstrained solve failed\n");
