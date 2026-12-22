@@ -27,6 +27,7 @@ set(MODULE_SOURCES
     lib_format/lib_format.c
     lib_fsm_state/lib_fsm_state.c
     lib_fsm_table/lib_fsm_table.c
+    lib_gimbal/lib_gimbal.c
     lib_hamming/lib_hamming.c
     lib_hamming/lib_hamming_ext.c
     lib_imu_preproc/lib_imu_preproc.c
@@ -71,6 +72,7 @@ set(MODULE_INCLUDE_DIRS
     lib_format
     lib_fsm_state
     lib_fsm_table
+    lib_gimbal
     lib_hamming
     lib_imu_preproc
     lib_kf

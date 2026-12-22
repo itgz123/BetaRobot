@@ -280,8 +280,38 @@ static void TestFeedforwardMask(void)
         const float friction = (mask & AXIS_LITE_FF_FRICTION) ? (preview ? 1.35f : 1.0f) : 0.0f;
         const float inertia = (mask & AXIS_LITE_FF_INERTIA) ? (preview ? 8.0f : 6.0f) : 0.0f;
         CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), gravity + friction + inertia);
+        const AxisLiteExtraFF_s extra = {.gravity_torque = 0.2f, .inertia_delta = -0.5f, .velocity_torque = 0.1f};
+        const float extra_gravity = (mask & AXIS_LITE_FF_GRAVITY) ? 0.2f : 0.0f;
+        const float extra_inertia = (mask & AXIS_LITE_FF_INERTIA) ? (preview ? -1.9f : -1.4f) : 0.0f;
+        CheckNear(AxisPidLiteCalculateWithFF(&axis, &state, &ref, extra), gravity + friction + inertia + extra_gravity + extra_inertia);
+        CheckNear(axis.params.gravity_ff, gravity + extra_gravity);
+        CheckNear(axis.params.inertia_ff, inertia + extra_inertia);
+        CheckNear(AxisPidLiteCalculate(&axis, &state, &ref), gravity + friction + inertia);
         assert(!axis.pid_seeded);
     }
+}
+
+/** @brief 外部重力不等激励，速度耦合和变惯量等激励启动；轴侧增量只换算一次减速比。 */
+static void TestExtraFeedforward(void)
+{
+    AxisPidLiteInstance axis;
+    const AxisPidLite_Init_Config_s config = {
+        .loop = AXIS_PID_LITE_OPEN,
+        .excitation = AXIS_LITE_EXC_SINE,
+        .delay_ms = 100,
+        .ff_mask = AXIS_LITE_FF_ALL,
+        .params = {.gear_ratio = 2.0f, .inertia = 0.5f},
+        .sine_params = {.freq = 1.0f, .amplitude = 0.5f},
+    };
+    const AxisLiteState_s state = {0};
+    const AxisLiteExtraFF_s extra = {.gravity_torque = 0.4f, .inertia_delta = -0.25f, .velocity_torque = 0.1f};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    CheckNear(AxisPidLiteCalculateWithFF(&axis, &state, NULL, extra), 0.2f);
+    now_us += 100000;
+    CheckNear(AxisPidLiteCalculateWithFF(&axis, &state, NULL, extra), 0.25f);
+    now_us += 250000;
+    CheckNear(AxisPidLiteCalculateWithFF(&axis, &state, NULL, extra), 0.25f - 0.25f * M_PI * M_PI);
+    CheckNear(axis.params.inertia, 0.5f);
 }
 
 /** @brief 每次使能都检查：仅 EXTERNAL 立即闭环，其余激励等待期间只补重力。 */
@@ -632,6 +662,7 @@ int main(void)
     TestLqiTracking();
     TestLqiExcitation();
     TestFeedforwardMask();
+    TestExtraFeedforward();
     TestEnableDelay();
     TestPulseRestart();
     TestTorqueExcitation();

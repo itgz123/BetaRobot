@@ -18,7 +18,9 @@
 
 **只有 `EXTERNAL` 不等待，使能首拍直接跟随 Cmd。** 其他模式（含 `NONE`）每次使能先等待 `GIMBAL_AXIS_DELAY_MS`（当前 5000 ms），期间只按掩码输出 G，没选 G 就是零。等待结束后启动所选闭环和激励，持续循环到失能。每轮之间不重复启动等待；`interval` 期间只撤掉注入力矩，不关前馈和闭环。App 失能时调用 `AxisPidLiteResetFeedback`，下次使能从首轮、首档重新开始。
 
-非被测轴可用 `0 / NONE / OPEN`，需要承重则用 `G / NONE / OPEN`，要求固定姿态则用已调好的位置环保持。`NONE + OPEN` 在等待结束前后输出不变。
+非被测轴可用 `0 / NONE / OPEN`，需要承重则用 `G / NONE / OPEN`，要求固定姿态则用已调好的位置环保持。`NONE + OPEN` 本身不产生激励。
+
+外部模型可用 `AxisPidLiteCalculateWithFF` 按拍传入 `AxisLiteExtraFF_s`。附加重力跟随 G；变惯量和速度耦合力矩跟随 J，等待结束后才生效。原单轴入口不需要改动。双轴示例见 [lib_gimbal](../lib_gimbal/README.md)。
 
 ## 16 项推荐配置
 

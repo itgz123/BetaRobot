@@ -39,13 +39,21 @@ typedef struct
     float torque;   // 力矩 (Nm)，仅用于 VOFA 观测，不参与控制律
 } AxisLiteState_s;
 
+/** @brief 外部动力学模型给本轴的单拍增量，均为输出侧量，零值不改变原单轴模型。 */
+typedef struct
+{
+    float gravity_torque;  // 附加重力补偿 (Nm)，跟随 G，使能等待期间也生效
+    float inertia_delta;   // 等效惯量增量 (kg·m²)，跟随 J，乘本轴预览后的参考加速度
+    float velocity_torque; // 速度耦合产生的惯性力矩 (Nm)，跟随 J，不参与参考预览
+} AxisLiteExtraFF_s;
+
 /** @brief 前馈掩码，按位或组合。延迟只修正惯量、摩擦的取样时刻，不产生额外力矩。 */
 typedef enum : uint8_t
 {
     AXIS_LITE_FF_NONE = 0,           // 不输出模型前馈，反馈和力矩激励仍可独立工作
     AXIS_LITE_FF_GRAVITY = 1u << 0,  // 实测角重力模型，含相位和常量偏置
     AXIS_LITE_FF_FRICTION = 1u << 1, // 参考速度的双向 tanh 和黏性摩擦
-    AXIS_LITE_FF_INERTIA = 1u << 2,  // 参考加速度乘惯量
+    AXIS_LITE_FF_INERTIA = 1u << 2,  // 参考加速度乘等效惯量，含外部速度耦合力矩
     AXIS_LITE_FF_DELAY = 1u << 3,    // 提前 feedforward_delay_s
     /** 启用全部动力学前馈和延迟补偿，延迟为 0 时不提前。 */
     AXIS_LITE_FF_ALL = AXIS_LITE_FF_GRAVITY | AXIS_LITE_FF_FRICTION | AXIS_LITE_FF_INERTIA | AXIS_LITE_FF_DELAY,

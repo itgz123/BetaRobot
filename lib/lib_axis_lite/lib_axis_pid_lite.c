@@ -282,10 +282,11 @@ static float CalcFriction(const AxisLiteParams_s *params, float speed)
  * @param ff_speed 摩擦前馈用的速度 (rad/s)，调用方传**参考速度**：
  *        用实际速度时，静止/过零处速度噪声会让 Coulomb 项在 ±Tc 之间跳变，
  *        相当于负阻尼，容易激起 5~20 Hz 极限环（见记 2026-11-23 qqq.csv）。
+ * @param extra 外部模型的本拍增量，重力分量已在使能等待判断前合入。
  */
-static inline void CalcFeedforward(AxisPidLiteInstance *inst, float ref_acc, float ff_speed)
+static inline void CalcFeedforward(AxisPidLiteInstance *inst, float ref_acc, float ff_speed, AxisLiteExtraFF_s extra)
 {
-    inst->params.inertia_ff = (inst->ff_mask & AXIS_LITE_FF_INERTIA) ? inst->params.inertia * ref_acc : 0.0f;
+    inst->params.inertia_ff = (inst->ff_mask & AXIS_LITE_FF_INERTIA) ? (inst->params.inertia + extra.inertia_delta) * ref_acc + extra.velocity_torque : 0.0f;
     inst->params.friction_ff = (inst->ff_mask & AXIS_LITE_FF_FRICTION) ? CalcFriction(&inst->params, ff_speed) : 0.0f;
     inst->params.total_ff = inst->params.gravity_ff + inst->params.inertia_ff + inst->params.friction_ff;
     if (!Lib_Math_IsFinite(inst->params.total_ff))
@@ -681,8 +682,14 @@ static AxisLiteRef_s PreviewReference(const AxisPidLiteInstance *inst, AxisLiteR
     return target;
 }
 
-/** @brief 每拍先算实测角重力，再生成激励、按掩码补偿、执行所选闭环，最后叠加力矩激励并陷波。 */
+/** @brief 独立单轴入口，不引入外部动力学增量。 */
 float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *state, const AxisLiteRef_s *ref)
+{
+    return AxisPidLiteCalculateWithFF(inst, state, ref, (AxisLiteExtraFF_s){0});
+}
+
+/** @brief 每拍先算实测角重力，再生成激励、按掩码补偿、执行所选闭环，最后叠加力矩激励并陷波。 */
+float AxisPidLiteCalculateWithFF(AxisPidLiteInstance *inst, const AxisLiteState_s *state, const AxisLiteRef_s *ref, AxisLiteExtraFF_s extra)
 {
     if (inst == NULL || state == NULL || (inst->excitation == AXIS_LITE_EXC_EXTERNAL && ref == NULL))
         return 0.0f;
@@ -690,8 +697,9 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
     const float gear = AxisGearRatio(inst);
     const float angle = Lib_Math_IsFinite(state->position) ? state->position / gear : 0.0f;
     const float speed = Lib_Math_IsFinite(state->speed) ? state->speed / gear : 0.0f;
-    inst->params.gravity_ff =
-        (inst->ff_mask & AXIS_LITE_FF_GRAVITY) ? inst->params.gravity * Lib_Math_Cos(angle - inst->params.gravity_offset) + inst->params.torque_bias : 0.0f;
+    inst->params.gravity_ff = (inst->ff_mask & AXIS_LITE_FF_GRAVITY)
+                                  ? inst->params.gravity * Lib_Math_Cos(angle - inst->params.gravity_offset) + inst->params.torque_bias + extra.gravity_torque
+                                  : 0.0f;
     inst->injection_torque = 0.0f;
     const uint64_t now_us = DWT_GetTimeUs();
     if (!inst->init_flag)
@@ -723,7 +731,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         const float dt = CalcDt(inst, now_us);
         target = GenerateReference(inst, ref, angle, elapsed_us - delay_us, dt);
         const AxisLiteRef_s predicted = PreviewReference(inst, target, elapsed_us - delay_us);
-        CalcFeedforward(inst, predicted.acceleration, predicted.speed);
+        CalcFeedforward(inst, predicted.acceleration, predicted.speed, extra);
         output = CalcClosedLoop(inst, angle, speed, target.position, target.speed, dt) + inst->injection_torque;
     }
 

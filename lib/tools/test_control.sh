@@ -3,14 +3,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior pid axis_pid_lite lqr)
+modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior pid axis_pid_lite gimbal lqr)
 if (($#)); then modules=("$@"); fi
 for module in "${modules[@]}"; do
     name="lib_$module"
-    if [[ $module == pid || $module == axis_pid_lite ]]; then
+    if [[ $module == pid || $module == axis_pid_lite || $module == gimbal ]]; then
         printf '#define LIB_PID_USED\n' > "$work/app_cfg.h"
         sources=(lib_pid/tools/test_pid.c)
-        if [[ $module == axis_pid_lite ]]; then
+        if [[ $module == gimbal ]]; then
+            printf '#define LIB_GIMBAL_USED\n' >> "$work/app_cfg.h"
+            sources=(-Ilib_gimbal lib_gimbal/lib_gimbal.c lib_gimbal/tools/test_gimbal.c)
+        elif [[ $module == axis_pid_lite ]]; then
             printf '#define LIB_AXIS_PID_LITE_USED\n#define LIB_TRAJ_USED\n#define LIB_LQR_USED\n' >> "$work/app_cfg.h"
             printf '#include <stdint.h>\nuint64_t DWT_GetTimeUs(void);\n' > "$work/bsp_dwt.h"
             sources=(lib_axis_lite/lib_axis_pid_lite.c lib_axis_lite/tools/test_axis_pid_lite.c)

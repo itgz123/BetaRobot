@@ -112,4 +112,11 @@ float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float m
  */
 float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *state, const AxisLiteRef_s *ref);
 
+/**
+ * @brief 同 AxisPidLiteCalculate，额外叠加本拍的外部模型前馈，不改实例标称参数或闭环增益。
+ * @param extra 按 G/J 掩码合入 gravity_ff 和 inertia_ff，在闭环、陷波和减速比换算之前生效。
+ * @return 陷波后、App 限幅前的电机侧请求力矩 (Nm)。
+ */
+float AxisPidLiteCalculateWithFF(AxisPidLiteInstance *inst, const AxisLiteState_s *state, const AxisLiteRef_s *ref, AxisLiteExtraFF_s extra);
+
 #endif // !LIB_AXIS_PID_LITE_H
