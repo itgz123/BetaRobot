@@ -12,7 +12,7 @@
  *          - app_init_err     ：app 初始化错误计数（app 调用 bsp/drv 注册/配置/
  *                               初始化返回值非 0 的累计次数）
  *          - app_task_timeout ：app FreeRTOS 任务超时计数
- *       4. 开关 BSP_SYS_STATUS_USED（在 app_cfg.h 中定义）：未定义时结构体与
+ *       4. 开关 BSP_SYS_STATUS_USED（在 CMake 中定义）：未定义时结构体与
  *          接口不参与编译，便捷宏全部退化为空实现——BSP_ASSERT_APP_CALL 仍会
  *          执行被调函数（副作用保留），只是不计数（与 bsp_sys_status.c 的 #if 一致）。
  *
@@ -29,7 +29,6 @@
 #define __BSP_SYS_STATUS_H
 
 #include <stdint.h>
-#include "app_cfg.h"
 
 /*============================================
  *              系统状态结构体

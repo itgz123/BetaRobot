@@ -17,7 +17,6 @@
  *   9. 非法调用、重复配置
  */
 
-#include "app_cfg.h"
 #include "bsp_can.h"
 #include "bsp_dwt.h"
 #include "drv_daemon.h"

@@ -17,10 +17,6 @@
 
 #include "lib_fsm_table.h"
 
-#ifndef LIB_FSM_TABLE_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #ifdef LIB_FSM_TABLE_USED
 
 /*============================ 私有函数 ============================*/

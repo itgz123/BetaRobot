@@ -1,0 +1,123 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "configure",
+      "type": "process",
+      "command": "cmake",
+      "args": [
+        "--preset",
+        "default"
+      ],
+      "problemMatcher": [
+        "$gcc"
+      ]
+    },
+    {
+      "label": "build",
+      "type": "shell",
+      "command": "cmake",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "detail": "配置并编译应用（Debug）",
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": [
+        "$gcc"
+      ],
+      "args": [
+        "--build",
+        "--preset",
+        "Debug"
+      ],
+      "dependsOn": "configure"
+    },
+    {
+      "label": "build release",
+      "type": "shell",
+      "command": "cmake",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "detail": "配置并编译当前 app（Release）",
+      "problemMatcher": [
+        "$gcc"
+      ],
+      "args": [
+        "--build",
+        "--preset",
+        "Release"
+      ],
+      "dependsOn": "configure"
+    },
+    {
+      "label": "download dap",
+      "type": "shell",
+      "command": "cmake",
+      "args": [
+        "--build",
+        "--preset",
+        "Debug",
+        "--target",
+        "download_dap"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "detail": "使用 DAPlink 下载当前 app（Debug）",
+      "problemMatcher": []
+    },
+    {
+      "label": "clean",
+      "type": "shell",
+      "command": "cmake",
+      "args": [
+        "-E",
+        "rm",
+        "-rf",
+        "build"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "detail": "删除构建目录",
+      "problemMatcher": []
+    },
+    {
+      "label": "format",
+      "type": "shell",
+      "windows": {
+        "command": "BetaRobot/scripts/format-code/format-code.cmd ."
+      },
+      "linux": {
+        "command": "bash BetaRobot/scripts/format-code/format-code.sh ."
+      },
+      "osx": {
+        "command": "bash BetaRobot/scripts/format-code/format-code.sh ."
+      },
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "detail": "使用 clang-format 格式化应用仓库中已跟踪的 C 源码",
+      "problemMatcher": []
+    },
+    {
+      "label": "can tui",
+      "type": "shell",
+      "command": "bash ./BetaRobot/scripts/can-utils-tui/can-utils-tui.sh",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "detail": "CAN 调试 TUI（USB-CAN）：启动时选接口/波特率/显示缓冲；t 发送 f 过滤 s 保存 x 退出",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "focus": true
+      },
+      "problemMatcher": []
+    }
+  ]
+}

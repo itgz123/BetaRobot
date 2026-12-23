@@ -20,7 +20,6 @@
  */
 
 #include "bsp_i2c.h"
-#include "app_cfg.h"
 
 #ifdef BSP_I2C_USED
 

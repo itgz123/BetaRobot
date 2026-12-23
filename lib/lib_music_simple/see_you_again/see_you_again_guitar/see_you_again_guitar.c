@@ -8,7 +8,6 @@
  * 258 个脉冲，约 114.0 s
  * 门控：LIB_MUSIC_USED */
 #include "see_you_again_guitar.h"
-#include "app_cfg.h"
 #include "drv_buzzer_note.h"
 
 #ifdef LIB_MUSIC_USED

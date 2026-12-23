@@ -16,7 +16,6 @@
  */
 
 #include "drv_djimotor_broadcast.h"
-#include "app_cfg.h"
 
 #ifdef DRV_DJIMOTOR_BROADCAST_USED
 
@@ -46,7 +45,7 @@ LOG_INSTANCE_DEF(g_drv_djimotor_bc_log, "drv_djimotor_bc", DRV_DJIMOTOR_BC_LOG_L
 
 /* GM6020 电压控制满量程电压：官方文档只规定 raw 范围 ±25000，未给 V↔raw 比例；
  * 默认按额定 24 V 线性映射（±25000 ↔ ±24 V）。
- * 需要"1 raw = 1 mV"之类的其它标定时，在 app_cfg.h 里覆盖本宏（如 25.0f）即可。 */
+ * 需要"1 raw = 1 mV"之类的其它标定时，在 CMake 里覆盖本宏（如 25.0f）即可。 */
 #ifndef DRV_DJI_GM6020_V_FULL_SCALE_V
 #define DRV_DJI_GM6020_V_FULL_SCALE_V 24.0f
 #endif

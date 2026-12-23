@@ -9,7 +9,6 @@
 #ifndef __TEST_BSP_CAN_H
 #define __TEST_BSP_CAN_H
 
-#include "app_cfg.h"
 #include <stdint.h>
 
 #define CAN_ID_UNUSED ((uint32_t)0xFFFFFFFF)

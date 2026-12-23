@@ -14,10 +14,9 @@ OUT_DIR="$SCRIPT_DIR/build"
 OUT="$OUT_DIR/libmusic_host.so"
 mkdir -p "$OUT_DIR"
 
-# -I "$SCRIPT_DIR" 必须靠前：命中桩 app_cfg.h，避免误用固件的 app_cfg.h。
 # 曲谱只用 drv_buzzer_note.h 里的编译期宏，不需要编译 drv_buzzer_note.c。
 # shellcheck disable=SC2086
-"$CC" $CFLAGS $STD -fPIC -shared \
+"$CC" -DLIB_MUSIC_USED $CFLAGS $STD -fPIC -shared \
     -I "$SCRIPT_DIR" \
     -I "$ROOT/lib/lib_music_simple" \
     -I "$ROOT/lib/lib_music_simple/music_custom" \

@@ -8,12 +8,11 @@ if (($#)); then modules=("$@"); fi
 for module in "${modules[@]}"; do
     name="lib_$module"
     if [[ $module == pid || $module == axis_pid_lite ]]; then
-        printf '#define LIB_PID_USED\n' > "$work/app_cfg.h"
-        sources=(lib_pid/tools/test_pid.c)
+        sources=(-DLIB_PID_USED lib_pid/tools/test_pid.c)
         if [[ $module == axis_pid_lite ]]; then
-            printf '#define LIB_AXIS_PID_LITE_USED\n#define LIB_TRAJ_USED\n#define LIB_LQR_USED\n' >> "$work/app_cfg.h"
             printf '#include <stdint.h>\nuint64_t DWT_GetTimeUs(void);\n' > "$work/bsp_dwt.h"
-            sources=(lib_axis_lite/lib_axis_pid_lite.c lib_axis_lite/tools/test_axis_pid_lite.c)
+            sources=(-DLIB_PID_USED -DLIB_AXIS_PID_LITE_USED -DLIB_TRAJ_USED -DLIB_LQR_USED)
+            sources+=(lib_axis_lite/lib_axis_pid_lite.c lib_axis_lite/tools/test_axis_pid_lite.c)
             sources+=(-Ilib_lqr lib_lqr/lib_lqr.c lib_lqr/lib_lqr_solve.c)
             sources+=(-Ilib_traj -Ilib_traj/lib_traj_jerk lib_traj/lib_traj.c lib_traj/lib_traj_jerk/lib_traj_jerk.c)
         fi

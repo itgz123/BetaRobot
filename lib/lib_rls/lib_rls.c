@@ -17,9 +17,6 @@
  * @note 本文件不做采样门控、归一化、物理区间判断 —— 那些属于调用方。
  */
 
-#ifndef LIB_RLS_STANDALONE
-#include "app_cfg.h"
-#endif
 
 #include "lib_rls.h"
 

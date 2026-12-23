@@ -11,7 +11,6 @@
  * 25 个脉冲，约 16.8 s（28 拍 x 600 ms）
  * 每音线性衰减（decay_ms）由 BuzzerConfig 决定，见同目录 readme.md */
 #include "happy_birthday.h"
-#include "app_cfg.h"
 #include "drv_buzzer_note.h"
 
 #ifdef LIB_MUSIC_USED

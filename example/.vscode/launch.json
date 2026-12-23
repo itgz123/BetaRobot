@@ -1,0 +1,65 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "DAPlink - Launch (Debug)",
+      "type": "cortex-debug",
+      "request": "launch",
+      "preLaunchTask": "build",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/build/Debug/${workspaceFolderBasename}.elf",
+      "svdFile": "${workspaceFolder}/build/debug/device.svd",
+      "servertype": "openocd",
+      "configFiles": [
+        "${workspaceFolder}/build/debug/openocd_daplink.cfg"
+      ],
+      "runToEntryPoint": "main",
+      "rtos": "FreeRTOS",
+      "liveWatch": {
+        "enabled": true,
+        "samplesPerSecond": 4
+      }
+    },
+    {
+      "name": "DAPlink - Launch (Release)",
+      "type": "cortex-debug",
+      "request": "launch",
+      "preLaunchTask": "build release",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/build/Release/${workspaceFolderBasename}.elf",
+      "svdFile": "${workspaceFolder}/build/debug/device.svd",
+      "servertype": "openocd",
+      "configFiles": [
+        "${workspaceFolder}/build/debug/openocd_daplink.cfg"
+      ],
+      "runToEntryPoint": "main",
+      "rtos": "FreeRTOS"
+    },
+    {
+      "name": "DAPlink - Attach (Debug)",
+      "type": "cortex-debug",
+      "request": "attach",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/build/Debug/${workspaceFolderBasename}.elf",
+      "svdFile": "${workspaceFolder}/build/debug/device.svd",
+      "servertype": "openocd",
+      "configFiles": [
+        "${workspaceFolder}/build/debug/openocd_daplink.cfg"
+      ],
+      "rtos": "FreeRTOS"
+    },
+    {
+      "name": "DAPlink - Attach (Release)",
+      "type": "cortex-debug",
+      "request": "attach",
+      "cwd": "${workspaceFolder}",
+      "executable": "${workspaceFolder}/build/Release/${workspaceFolderBasename}.elf",
+      "svdFile": "${workspaceFolder}/build/debug/device.svd",
+      "servertype": "openocd",
+      "configFiles": [
+        "${workspaceFolder}/build/debug/openocd_daplink.cfg"
+      ],
+      "rtos": "FreeRTOS"
+    }
+  ]
+}

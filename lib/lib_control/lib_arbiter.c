@@ -1,9 +1,5 @@
 #include "lib_arbiter.h"
 
-#ifndef LIB_ARBITER_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #ifdef LIB_ARBITER_USED
 
 bool LibArbiterInit(LibArbiterInstance_s *inst, const LibArbiterRule_s *rules, size_t count)

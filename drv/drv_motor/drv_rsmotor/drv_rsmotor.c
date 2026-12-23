@@ -10,7 +10,6 @@
  */
 
 #include "drv_rsmotor.h"
-#include "app_cfg.h"
 
 #ifdef DRV_RSMOTOR_USED
 

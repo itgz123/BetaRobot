@@ -8,7 +8,7 @@
  * 而是**一帧都收不下**——本测试就是把这条约束钉成回归用例：它曾是实际发生过的 bug
  * （app_chassis 的 COMM_DEF 写成 CUSTOM，云台 app_cmd 是 EXT）。
  *
- * @note 用 tools/test_proto_pair_match.sh 一键编译运行（gcc + 同目录 app_cfg.h 桩）。
+ * @note 用 tools/test_proto_pair_match.sh 一键编译运行（gcc）。
  * @note 直接链接真实实现（comm_proto_{custom,ext}.c + lib_hamming*.c + lib_crc*.c），
  *       不是参考模型 —— 验的是会上板的那份代码。
  * @note 检验项：

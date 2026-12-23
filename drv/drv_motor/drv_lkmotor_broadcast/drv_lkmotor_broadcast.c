@@ -10,7 +10,6 @@
  */
 
 #include "drv_lkmotor_broadcast.h"
-#include "app_cfg.h"
 
 #ifdef DRV_LKMOTOR_BROADCAST_USED
 

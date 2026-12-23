@@ -15,7 +15,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include "lib_pid.h"
-#include "app_cfg.h"
 #ifdef LIB_LQR_USED
 #include "lib_lqr.h"
 #endif

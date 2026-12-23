@@ -3,7 +3,7 @@
 
 用法:
     cmake --preset default && cmake --build --preset Debug   # 先生成 compile_commands.json
-    python3 scripts/jsf-av/audit_jsf_warnings.py [--db build/compile_commands.json]
+    python3 BetaRobot/scripts/jsf-av/audit_jsf_warnings.py [--db build/compile_commands.json]
         [--flags "-Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow"]
         [--scope first-party|cubemx|all] [--top N] [--jobs N] [--json OUT]
 
@@ -13,7 +13,7 @@
 import argparse, collections, concurrent.futures, json, os, re, shlex, subprocess, sys
 
 DEFAULT_FLAGS = "-Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow"
-THIRD_PARTY = ("cubemx", "Middlewares")
+from source_scope import third_party_dirs
 
 
 def load(db_path):
@@ -69,12 +69,11 @@ def main():
             _seen.add(_e["file"])
             _uniq.append(_e)
     db = _uniq
+    tp = third_party_dirs(a.db)
     if a.scope == "first-party":
-        db = [e for e in db if not e["file"].startswith(
-            tuple(os.path.join(root, t) for t in THIRD_PARTY))]
+        db = [e for e in db if not e["file"].startswith(tp)]
     elif a.scope == "cubemx":
-        db = [e for e in db if e["file"].startswith(
-            tuple(os.path.join(root, t) for t in THIRD_PARTY))]
+        db = [e for e in db if e["file"].startswith(tp)]
 
     with concurrent.futures.ThreadPoolExecutor(a.jobs) as ex:
         res = list(ex.map(lambda e: replay(e, a.flags, root), db))
@@ -87,8 +86,8 @@ def main():
     first_party = collections.Counter()
     hard = []
     for f, wf, msgs, errs in res:
-        top = f.split("/")[0]
-        is_tp = top in THIRD_PARTY
+        is_tp = os.path.join(root, f).startswith(tp)
+        top = "CubeMX / Middlewares" if is_tp else f.removeprefix("BetaRobot/").split("/")[0]
         for fl, m in zip(wf + ["?"] * (len(msgs) - len(wf)), msgs):
             by_flag[fl] += 1
             by_dir[top] += 1
@@ -109,8 +108,7 @@ def main():
         print(f"  {v:6d}  {k}")
     print("\n## 按目录")
     for k, v in by_dir.most_common():
-        mark = "  (第三方)" if k in THIRD_PARTY else ""
-        print(f"  {v:6d}  {k}{mark}")
+        print(f"  {v:6d}  {k}")
     print(f"\n## 警告最多的文件 (top {a.top})")
     for k, v in by_file.most_common(a.top):
         print(f"  {v:5d}  {k}")

@@ -15,15 +15,14 @@
  *
  * 1. 拉子模块（TFLM / CMSIS-NN / flatbuffers 三者版本需配套）：
  *        git submodule update --init --recursive
- * 2. 在 **app/<app>/app_cfg.h** 里加开关（只影响该 app，别的 app 不受影响）：
- *        #define LIB_TFLM_USED
- *    未定义时 lib_tflm/CMakeLists.txt 立刻 return，**完全不碰第三方路径**，
+ * 2. 在应用的 CMakeLists.txt 里启用模块：
+ *        betarobot_use(LIB_TFLM)
+ *    未启用时不会加载 lib_tflm/CMakeLists.txt，
  *    所以不用 TFLM、也没拉子模块的人照样能构建，不会报错。
  *
  * ---- 典型流程 ----
  *
  * @code
- *   #include "app_cfg.h"
  *   #include "lib_tflm.h"
  *
  *   // 1) 模型：xxd -i model.tflite > model_data.cc，得到 model_tflite[] / model_tflite_len
@@ -70,8 +69,6 @@
 #ifndef __LIB_TFLM_H
 #define __LIB_TFLM_H
 
-#include "app_cfg.h"
-
 #ifdef LIB_TFLM_USED
 
 /*------------- TFLM 原生接口（含它需要的 flatbuffers schema） -------------*/
@@ -98,7 +95,7 @@
 
 #else
 
-#error "引用了 lib_tflm.h，但 app_cfg.h 里没有 #define LIB_TFLM_USED"
+#error "引用了 lib_tflm.h，请在 CMake 中调用 betarobot_use(LIB_TFLM)"
 
 #endif /* LIB_TFLM_USED */
 

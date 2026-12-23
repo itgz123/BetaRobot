@@ -1,0 +1,13 @@
+{
+  "configurations": [
+    {
+      "name": "CMake",
+      "compilerPath": "arm-none-eabi-gcc",
+      "intelliSenseMode": "gcc-arm",
+      "compileCommands": "${workspaceFolder}/build/compile_commands.json",
+      "cStandard": "c23",
+      "cppStandard": "c++17"
+    }
+  ],
+  "version": 4
+}

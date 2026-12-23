@@ -22,11 +22,10 @@
  * 生成区（文件末尾）由 tools/referee2026_crc_tables_gen.py 生成，**勿手改**；
  * 该脚本自校验（标准 check 向量 + 与 lib 表逐项比对）后才写回。
  *
- * 生效条件：`DRV_REFEREE2026_USED`（app_cfg.h 里开）。未开时本文件编译为空。
+ * 生效条件：`DRV_REFEREE2026_USED`（CMake 里开）。未开时本文件编译为空。
  */
 
 #include "referee2026_proto.h"
-#include "app_cfg.h"
 
 #ifdef DRV_REFEREE2026_USED
 

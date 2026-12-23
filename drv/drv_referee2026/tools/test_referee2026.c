@@ -36,7 +36,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "app_cfg.h"
 #include "lib_crc.h"            /* 真实 CRC 算法（查表计算） */
 #include "drv_referee2026.h"    /* 暴露接口 + 共享内核（四条链路只此一份） */
 #include "referee2026_common.h" /* 真实链路头：表 + 快照 + 实例宏 */

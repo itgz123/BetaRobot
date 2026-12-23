@@ -635,7 +635,7 @@ static void TestAmplitudeSweep(void)
         const uint64_t start = now_us;
         for (unsigned i = 0; i < 4; ++i)
         {
-            const float amplitude = 0.05f * (1 + i % 3);
+            const float amplitude = 0.05f * (float)(1u + i % 3u);
             now_us = start + i * 750000u;
             AxisPidLiteCalculate(&axis, &state, NULL);
             CheckNear(channels[4], state.position);

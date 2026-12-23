@@ -2,7 +2,6 @@
 #define DRV_COMM_H
 
 #include <stdint.h>
-#include "app_cfg.h"
 //
 #include "comm_media.h"
 #include "comm_proto.h"

@@ -1,63 +1,20 @@
-# lib_tflm —— TFLM（TensorFlow Lite for Microcontrollers）+ CMSIS-NN 源码接入
-#
-# 门控：只有 app/<app>/app_cfg.h 里定义了 LIB_TFLM_USED，才把 TFLM / CMSIS-NN
-#       的源码纳入构建。未定义（默认）时本文件立刻 return，**不触碰任何第三方
-#       路径** —— 所以不用 TFLM、也没拉子模块的人照样能构建，不会报错。
-#
-# 本文件由 lib/CMakeLists.txt include()，运行在 import_module() 的作用域里，
-# 因此能读到 build_app() 设置的 ${app_dir}（逐 app 判定，各 app 互不影响）。
-#
-# 注意：TFLM 是**运行时库**（C++ 解释器 + 算子内核），随固件一起编译；模型是
-# 数据（.tflite 字节 → C 数组）不是代码。上游 .cc 不能加 #ifdef，所以门控只能
-# 在 CMake 层做（与 lib_crc 那种"文件体 #ifdef"不同）。
-#
-# 源清单由 tools/gen_sources.py 从上游 sources.inc 翻译而来（含 cmsis_nn /
-# cortex_m_generic 两级同名替换）。TFLM 版本升级后，重跑该脚本重新生成。
-
-if(NOT DEFINED app_dir)
-    return() # 脱离 app 构建上下文（例如裸 include 本文件）时不做任何事
-endif()
-
-check_define(LIB_TFLM_ON "${app_dir}/app_cfg.h" LIB_TFLM_USED)
-if(NOT LIB_TFLM_ON)
-    return()
-endif()
-
-######################################
-# 第三方子模块（仅在启用 LIB_TFLM_USED 时才要求存在）
-######################################
-set(_tp "${CMAKE_SOURCE_DIR}/Middlewares/Third_Party")
+set(_tp "${BETAROBOT_ROOT}/Middlewares/Third_Party")
 # 只列真正会用到的：CMSIS_6 没进 include 路径（原因见下方），故不做要求
 foreach(_dep IN ITEMS
-        "${_tp}/tflite-micro"
-        "${_tp}/CMSIS-NN"
-        "${_tp}/flatbuffers")
-    if(NOT IS_DIRECTORY "${_dep}")
+        "${_tp}/tflite-micro/tensorflow/lite/micro/micro_interpreter.h"
+        "${_tp}/CMSIS-NN/Include/arm_nnfunctions.h"
+        "${_tp}/flatbuffers/include/flatbuffers/flatbuffers.h")
+    if(NOT EXISTS "${_dep}")
         message(FATAL_ERROR
             "LIB_TFLM_USED 已启用，但第三方子模块缺失：\n  ${_dep}\n"
-            "请先拉取：git submodule update --init --recursive")
+            "请先拉取：git -C BetaRobot submodule update --init --recursive")
     endif()
 endforeach()
 
-######################################
-# 编译宏（PARENT_SCOPE → build_app()，见顶层 CMakeLists.txt 的说明）
-######################################
-# 这两个必须对整个 target 生效，不能只给本模块的源：
-#  - CMSIS_NN：TFLM 的 kernels/*.h 用它切换"是否有加速内核"——有则声明
-#    Register_CONV_2D_INT8 等，没有则给 inline 回落版。app 侧 include lib_tflm.h
-#    后会经 micro_mutable_op_resolver.h 读到同一批头，两边必须一致，否则注册的
-#    符号对不上（上游 project_generation/Makefile 也把它放进 COMMON_FLAGS）。
-#  - TF_LITE_MCU_DEBUG_LOG：compatibility.h 借此把 TFLITE_ABORT 从 libc abort()
-#    换成"打印 HALTED 后自旋"，与上游 cortex_m_generic 的 PLATFORM_FLAGS 一致。
-# 用 list(APPEND) 而不是 set("${MODULE_COMPILE_DEFINITIONS};...")：build_app() 把它
-# 初始化成空串，后者会拼出个空元素（"…;;CMSIS_NN"）。list(APPEND) 读到的正是
-# build_app() 作用域里的当前值（函数作用域对未定义的局部名回落到调用者），
-# 于是多个模块各自追加也不会互相覆盖。
-list(APPEND MODULE_COMPILE_DEFINITIONS CMSIS_NN TF_LITE_MCU_DEBUG_LOG)
-set(MODULE_COMPILE_DEFINITIONS "${MODULE_COMPILE_DEFINITIONS}" PARENT_SCOPE)
+target_compile_definitions(${target} PRIVATE CMSIS_NN TF_LITE_MCU_DEBUG_LOG)
 
 ######################################
-# 头文件路径（相对 lib/，import_module() 会补 lib/ 前缀）
+# 头文件路径（相对 lib/，betarobot_modules() 会补 lib/ 前缀）
 ######################################
 list(APPEND MODULE_INCLUDE_DIRS
     # 本模块自己的适配头（lib_tflm.h），app 侧 #include "lib_tflm.h"

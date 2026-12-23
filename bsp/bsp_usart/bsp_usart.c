@@ -15,7 +15,6 @@
  */
 
 #include "bsp_usart.h"
-#include "app_cfg.h"
 
 #ifdef BSP_USART_USED
 

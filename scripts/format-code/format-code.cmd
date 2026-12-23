@@ -1,20 +1,9 @@
 @echo off
-rem format-code.cmd - run clang-format in place over every .c/.h of the main repo.
-rem
-rem The file list comes from git ls-files, so:
-rem   - the apps under app/ are separate git repos (the main repo does not
-rem     descend into them), so they are naturally excluded;
-rem   - anything ignored by .gitignore is naturally excluded;
-rem   - cubemx/ (CubeMX-generated HAL code) is excluded explicitly.
-rem Style lives in .clang-format at the repo root, shared with the
-rem VS Code C/C++ extension.
-rem
-rem Usage: scripts\format-code\format-code.cmd
-rem
-rem Keep this file ASCII-only: cmd reads it with the console codepage.
 setlocal
 
-cd /d "%~dp0..\.." || (
+set "ROOT=%~1"
+if not defined ROOT set "ROOT=%~dp0..\.."
+cd /d "%ROOT%" || (
     echo ERROR: Cannot find the repository root
     exit /b 1
 )

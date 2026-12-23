@@ -2,7 +2,7 @@
  * @file lib_malloc.c
  * @brief 静态内存池版 malloc（底层 umm_malloc）
  *
- * @note 编译开关（app_cfg.h）：
+ * @note 编译开关（CMake）：
  *       - 定义 LIB_MALLOC_USED：输出 malloc / calloc / realloc / free 四个符号，
  *         全部落到内部静态池（LIB_MALLOC_POOL_SIZE 字节，默认 4096）；
  *       - 未定义（默认）：只留一个空的 LibMallocInit()，不 include umm_malloc 任何头、
@@ -14,7 +14,6 @@
  */
 
 #include "lib_malloc.h"
-#include "app_cfg.h"
 
 #ifdef LIB_MALLOC_USED
 

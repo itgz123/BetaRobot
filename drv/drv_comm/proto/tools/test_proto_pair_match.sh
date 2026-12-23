@@ -3,8 +3,6 @@
 #
 # 用法：./test_proto_pair_match.sh
 #   直接编译真实实现（comm_proto_custom.c + comm_proto_ext.c + comm_proto.c + lib_hamming*.c
-#   + lib_crc*.c），只有 app_cfg.h 用同目录的桩（避免拉进 bsp/cubemx 头）；-I . 必须排在前面，
-#   否则引号包含会先命中工程里的真 app_cfg.h。
 # 输出：test_proto_pair_match.log，退出码 0=PASS / 非 0=FAIL。
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -12,7 +10,7 @@ cd "$(dirname "$0")" || exit 1
 LOG=test_proto_pair_match.log
 ROOT=../../../..
 
-gcc -O2 -Wall -Wextra -std=c11 \
+gcc -DDRV_COMM_USED -DLIB_HAMMING_USED -DLIB_CRC_USED -DLIB_CRC_TABLES_USED -O2 -Wall -Wextra -std=c11 \
     -I . \
     -I .. \
     -I "$ROOT/lib/lib_hamming" \

@@ -3,7 +3,7 @@
  * @brief 自研查表三角函数表（四分之一周期 + 2π 完整周期，宏切换）
  *
  * @note 本文件由 tools/gen_trig_lut.py 自动生成，请勿手动修改
- * @note 仅当定义了 LIB_MATH_TRIG_LUT_USED 时编译表（固件来自 app_cfg.h、
+ * @note 仅当定义了 LIB_MATH_TRIG_LUT_USED 时编译表（固件来自 CMake、
  *       PC 检验来自命令行 -D）；否则本文件为空 TU
  * @note 外层按 LIB_MATH_TRIG_TABLE_KIND（0=QUARTER/1=FULL）选择表结构：
  *       - QUARTER：Lib_Math_SinTable，[0,π/2] 四分之一表，SIZE=区间数 M；
@@ -11,8 +11,8 @@
  *       只编译被选中的表；表存放于 flash（.rodata）
  */
 
-/* 配置入口由 lib_math_trig_lut.h 统一处理：固件 include app_cfg.h 取 SPEED/PREC；
- * PC 独立检验（tools/test_trig_lut.sh）定义 LIB_MATH_TRIG_LUT_STANDALONE 跳过。 */
+/* 配置入口由 lib_math_trig_lut.h 统一处理：固件通过编译选项设置 SPEED/PREC；
+ * PC 独立检验（tools/test_trig_lut.sh）直接传入相同选项。 */
 #include "lib_math_trig_lut.h"
 
 /* 以下为生成器排版的定宽内容，重排会与下次生成冲突，故关闭格式化 */

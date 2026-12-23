@@ -1,9 +1,6 @@
 #include "lib_fault.h"
 #include <stddef.h>
 
-#ifndef LIB_FAULT_STANDALONE
-#include "app_cfg.h"
-#endif
 #ifdef LIB_FAULT_USED
 
 bool LibFaultInit(LibFaultInstance_s *inst, const LibFaultConfig_s *cfg)

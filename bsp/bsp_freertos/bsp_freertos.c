@@ -4,7 +4,6 @@
  */
 
 #include "bsp_freertos.h"
-#include "app_cfg.h"
 
 #ifdef BSP_FREERTOS_USED
 

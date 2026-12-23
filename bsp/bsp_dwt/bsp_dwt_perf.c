@@ -5,7 +5,6 @@
 
 #include "bsp_dwt_perf.h"
 #include "main.h"
-#include "app_cfg.h"
 
 #include <stddef.h>
 

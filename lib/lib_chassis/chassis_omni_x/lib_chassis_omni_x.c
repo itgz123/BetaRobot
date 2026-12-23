@@ -6,7 +6,6 @@
  */
 
 #include "lib_chassis_omni_x.h"
-#include "app_cfg.h"
 
 #ifdef LIB_CHASSIS_OMNI_X_USED
 

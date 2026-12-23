@@ -20,10 +20,6 @@
 
 #include "lib_fsm_state.h"
 
-#ifndef LIB_FSM_STATE_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #ifdef LIB_FSM_STATE_USED
 
 #ifdef LIB_FSM_STATE_PARANOID

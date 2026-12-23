@@ -74,7 +74,6 @@ def _source_paths() -> list[Path]:
     """参与 .so 构建的源文件/头文件，用于判断是否需要重建。"""
     music = ROOT / "lib" / "lib_music_simple"
     return [
-        HERE / "app_cfg.h",
         HERE / "build.sh",
         HERE / "music_host.c",
         HERE / "music_host.h",

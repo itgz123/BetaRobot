@@ -4,7 +4,6 @@
  */
 
 #include "bsp_dwt_pcsample.h"
-#include "app_cfg.h"
 
 #ifdef BSP_DWT_PCSAMPLE_USED
 

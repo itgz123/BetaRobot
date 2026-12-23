@@ -27,7 +27,6 @@
  */
 
 #include "bsp_can.h"
-#include "app_cfg.h"
 
 #ifdef BSP_CAN_USED
 

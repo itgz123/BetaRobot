@@ -14,7 +14,7 @@
  *          （写法参考 bsp_sys_status：结构体 + 累计计数 + 开关宏）
  *       3. 空闲钩子里不做重活：任务快照由 BSP_FREERTOS_STATUS_PERIOD_MS 限频，
  *          空闲钩子永远立即返回。
- *       4. 开关 BSP_FREERTOS_STATUS_USED（在 app_cfg.h 中定义）：未定义时钩子、
+ *       4. 开关 BSP_FREERTOS_STATUS_USED（在 CMake 中定义）：未定义时钩子、
  *          结构体、接口全部不编译，零代码零 RAM（与 bsp_freertos_status.c 的
  *          #if 一致）。
  *
@@ -120,7 +120,6 @@
 
 #include "FreeRTOS.h"
 #include "task.h"
-#include "app_cfg.h"
 
 /*============================================
  *              调试参数

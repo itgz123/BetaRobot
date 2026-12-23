@@ -85,7 +85,6 @@
 #ifndef __BMI088_KALMAN_ESKF_H
 #define __BMI088_KALMAN_ESKF_H
 
-#include "app_cfg.h"
 
 /* 依赖：drv 通信层 + 预处理 + 通用 ESKF（任一未开则本模块整体不编译） */
 #if defined(DRVLIB_BMI088_KALMAN_ESKF_USED) && defined(DRV_BMI088_USED) && defined(LIB_IMU_PREPROC_USED) && defined(LIB_ESKF_USED)
@@ -101,7 +100,7 @@
 #define BMI088_KALMAN_ESKF_N 6
 #define BMI088_KALMAN_ESKF_M 3
 
-/* 本模块所有可调参数都是 #ifndef 可覆盖的（写在 app_cfg.h 即可）。 */
+/* 本模块所有可调参数都是 #ifndef 可覆盖的（写在 CMake 即可）。 */
 
 /* ESKF 姿态过程噪声谱密度 (rad²/s)：陀螺积分的不确定度增长。
  * 大 → 更信陀螺（抗加速度干扰）；小 → 更信加速度计（抗漂移）。 */

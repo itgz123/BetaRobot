@@ -10,7 +10,7 @@ DRV=$ROOT/drv/drv_super_cap_yq2027
 BIN=test_drv_super_cap_yq2027
 
 # -I . 必须放最前：让引号包含命中本目录的桩，而不是工程里的真头文件
-gcc -O2 -Wall -Wextra -std=gnu11 \
+gcc -DHAL_CAN_MODULE_ENABLED -DDRV_SUPER_CAP_YQ2027_USED -DDAEMON_USED -O2 -Wall -Wextra -std=gnu11 \
     -I . \
     -I "$DRV" \
     -o "$BIN" \

@@ -1,6 +1,6 @@
 # Axis Lite：按实验目的组合控制器
 
-16 项是调试配方，不是固件状态机。没有阶段编号、自动跳转或完成条件。每次在 `app/all_rudder_gimbal/app_parameter.h` 选择被测轴的三项配置，重新编译并用原来的 launch 运行。下 Pitch 不走本库。
+16 项是调试配方，不是固件状态机。没有阶段编号、自动跳转或完成条件。每次在 `app_parameter.h` 选择被测轴的三项配置，重新编译并用原来的 launch 运行。下 Pitch 不走本库。
 
 ```c
 #define PITCHUP_AXIS_FF_MASK AXIS_LITE_FF_GRAVITY
@@ -174,7 +174,7 @@ z[k+1] = z[k] + T·eθ        仅 LQI，LQR 不含积分状态和 Ki 项
 
 ### 单姿态 CV 脚本用法
 
-在 `lib/lib_axis_lite/scripts/` 运行 `python3 main.py 06 /绝对路径/录波.csv`，或直接运行 `python3 gravity_friction.py /绝对路径/录波.csv`。`06` 和 `07` 是同一分析，`00` 只检查数据。需要 NumPy，绘图另需 Matplotlib。默认在录波旁的 `<文件名>_gravity_friction/` 输出 `report.txt`、`pairs.csv` 和 `gravity_friction.png`。
+在 `BetaRobot/lib/lib_axis_lite/scripts/` 运行 `python3 main.py 06 /绝对路径/录波.csv`，或直接运行 `python3 gravity_friction.py /绝对路径/录波.csv`。`06` 和 `07` 是同一分析，`00` 只检查数据。需要 NumPy，绘图另需 Matplotlib。默认在录波旁的 `<文件名>_gravity_friction/` 输出 `report.txt`、`pairs.csv` 和 `gravity_friction.png`。
 
 下 Pitch 直立，上 Pitch 用 `G / CV / VELOCITY`，无表。用角度斜率求实测速度，按相近世界角和速率配对。脚本联合拟合正反向 DM 力矩，先试固定相位与对称库仑，再试幅相和双向摩擦。多档按整档留出，单档按往返留出。至少三档才搜索共用 tanh 宽度和非负黏性系数。简化模型输出的零宽度、零黏性只表示这些参数未参与拟合。
 
@@ -204,7 +204,7 @@ z[k+1] = z[k] + T·eθ        仅 LQI，LQR 不含积分状态和 Ki 项
 | 25～45 s | 2.5 Hz | 50 | 19.74 rad/s² |
 | 45～65 s | 3.5 Hz | 70 | 38.69 rad/s² |
 
-使能前开始录波，确认起点上方能容纳 `0.16 rad` 参考行程并留出跟踪余量。**从使能起建议连续录制至少 70 s**，覆盖等待和完整一轮。之后每 60 s 重复一轮，不再等待；失能再使能才重新等待、采集起点并从首档开始。保留 CH0～23，在 `lib/lib_axis_lite/scripts/` 下运行：
+使能前开始录波，确认起点上方能容纳 `0.16 rad` 参考行程并留出跟踪余量。**从使能起建议连续录制至少 70 s**，覆盖等待和完整一轮。之后每 60 s 重复一轮，不再等待；失能再使能才重新等待、采集起点并从首档开始。保留 CH0～23，在 `BetaRobot/lib/lib_axis_lite/scripts/` 下运行：
 
 ```bash
 python3 main.py 08 /绝对路径/录波.csv
@@ -223,7 +223,7 @@ python3 inertia.py /绝对路径/录波.csv --cv-pairs /绝对路径/上次录�
 
 使用 `G / TORQUE_SINE_SWEEP / CASCADE`，固定底盘和其他轴，逐频注入力矩。上 Pitch 两次录波分别用 0.12、0.35 Nm，1.5～40.5 Hz，步进 1 Hz，每点 4 s、间隔 0.5 s。比较振幅时保持同一装配、姿态和闭环参数。脚本不依赖这些具体频点，单份录波也能分析。
 
-在 `lib/lib_axis_lite/scripts/` 下运行：
+在 `BetaRobot/lib/lib_axis_lite/scripts/` 下运行：
 
 ```bash
 python3 main.py 10 /绝对路径/辨识执行器响应.csv
@@ -243,7 +243,7 @@ CH12 只用于核对激励。按各自时间戳计算 CH3 与 CH16 的复基波�
 
 ### 从双向 CV 生成表
 
-脚本编号 11 用于分析**装表前的 CV 录波**，不是把开环 JERK 录波拿去标定。上 Pitch 使用 `G+F / CV / VELOCITY`，负载表留空，黏性系数为零，基座水平、下 Pitch 直立。0.22 与 0.35 rad/s 共用换向区间，各跑多次完整往返。导出 CH0～23，在 `lib/lib_axis_lite/scripts/` 运行：
+脚本编号 11 用于分析**装表前的 CV 录波**，不是把开环 JERK 录波拿去标定。上 Pitch 使用 `G+F / CV / VELOCITY`，负载表留空，黏性系数为零，基座水平、下 Pitch 直立。0.22 与 0.35 rad/s 共用换向区间，各跑多次完整往返。导出 CH0～23，在 `BetaRobot/lib/lib_axis_lite/scripts/` 运行：
 
 ```bash
 python3 main.py 11 /绝对路径/位置相关扰动.csv
@@ -254,7 +254,7 @@ python3 nonlinearity.py /绝对路径/位置相关扰动.csv --width 0.10
 
 设上下行各自的有符号负载为 `R = CH3 − CH8`，令 `s = tanh(|CH5| / width)`。表的方向无关项 `bias = (R上 + R下)/2`，库仑幅值 `coulomb = (R上 − R下)/(2s)`。每次留出整个速度档，用其余速度拟合并在留出档按实际编码器角插值预测，原模型对照为 CH8 + CH10。最终表按速度档等权平均。匀速力矩误差不能替代换向、静止或位置跟踪验证。
 
-默认输出 `<录波名>_nonlinearity/` 下的 `report.txt`、`angle_bins.csv`、`pairs.csv`、`nonlinearity.png` 和 `pitchup_load.inc`。脚本不自动覆盖 App；检查跨速误差、机械零点和覆盖范围后再更新 `app/all_rudder_gimbal/app_gimbal/pitchup_load.inc`。
+默认输出 `<录波名>_nonlinearity/` 下的 `report.txt`、`angle_bins.csv`、`pairs.csv`、`nonlinearity.png` 和 `pitchup_load.inc`。脚本不自动覆盖 App；检查跨速误差、机械零点和覆盖范围后再更新 `app_gimbal/pitchup_load.inc`。
 
 ### 已固定重力时的单姿态五档 JERK 建表记录
 
@@ -281,7 +281,7 @@ python3 nonlinearity.py /绝对路径/位置相关扰动.csv --width 0.10
 
 ## 当前 App 的 VOFA 通道
 
-`app/app_vofa_cfg.h` 中 `VOFA_GIMBAL_AXIS` 选 1 上 Pitch（默认）、2 Yaw、0 关闭轴录波。每次只录一轴。
+云台应用在 `app/app_vofa_cfg.h` 中将 `VOFA_MODE` 设为 `VOFA_MODE_PITCH`（默认，上 Pitch）或 `VOFA_MODE_YAW`，每次只录一轴。IMU 和 SHOOT 模式关闭轴录波。
 库只配置 `vofa_enable` 和 `vofa_base_ch`（0 按 1 处理）。下表按 App 的 `GIMBAL_VOFA_BASE_CH = 1` 编号，库写 15 路，App 追加 8 路。
 导出 CSV 时保留 **CH0～23 全部 24 列**，不兼容旧列序。JustFloat 每帧含帧尾共 100 字节，500 Hz、8N1 占 500000 bit/s。
 

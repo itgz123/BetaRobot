@@ -5,8 +5,6 @@
 
 #include "music_custom.h"
 
-#include "app_cfg.h"
-
 #ifdef LIB_MUSIC_USED
 
 /* 板载蜂鸣器的谐振点（CubeMX 给 TIM_BUZZER 配的 ~4 kHz）：提示音用它最响 */

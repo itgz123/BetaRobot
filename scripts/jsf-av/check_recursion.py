@@ -12,7 +12,7 @@ GCC 没有能表达"禁递归"的开关，所以这条靠调用图判：环 == �
 
 用法:
     cmake --preset default && cmake --build --preset Debug   # 先生成 compile_commands.json
-    python3 scripts/jsf-av/check_recursion.py [--db build/compile_commands.json]
+    python3 BetaRobot/scripts/jsf-av/check_recursion.py [--db build/compile_commands.json]
         [--scope first-party|cubemx|all] [--jobs N] [--json OUT] [--keep]
 
 退出码:  0 = 无环   1 = 发现环   2 = 工具/环境错误
@@ -50,7 +50,7 @@ import subprocess
 import sys
 import tempfile
 
-THIRD_PARTY = ("cubemx", "Middlewares")
+from source_scope import third_party_dirs
 INDIRECT = "__indirect_call"
 
 # node: { title: "X" label: "名字\n文件:行:列[\nN bytes (static)][\nM dynamic objects]" [shape : ellipse] }
@@ -95,12 +95,6 @@ def parse_ci(path):
         m = LOC_RE.search(tail)
         edges.append((src, dst, m.group(1) if m else ""))
     return defs, decls, edges
-
-
-def db_app_name(cmd, root):
-    """从编译命令的 -I 里认出这份 compile_commands.json 是按哪个 app 配置生成的。"""
-    m = re.search(r"-I" + re.escape(root) + r"/app/([A-Za-z0-9_]+)/", cmd)
-    return m.group(1) if m else ""
 
 
 def replay(entry, tmpdir, idx, root):
@@ -215,25 +209,11 @@ def main():
     if not dbg:
         print("compile_commands.json 里没有 Debug 条目，先 cmake --preset default", file=sys.stderr)
         return 2
-    tp = tuple(os.path.join(root, t) for t in THIRD_PARTY)
+    tp = third_party_dirs(a.db)
     if a.scope == "first-party":
         dbg = [e for e in dbg if not e["file"].startswith(tp)]
     elif a.scope == "cubemx":
         dbg = [e for e in dbg if e["file"].startswith(tp)]
-
-    # compile_commands.json 是 CMake 配置时生成的，改 user_cfg.h 的 APP_NAME 后必须重跑
-    # cmake --preset default 才会更新。不查这一下会拿旧 app 的图当成新 app 的结论
-    # （本例就踩过：以为在查 gimbal，实际查的是 example）。
-    cfg_path = os.path.join(root, "user_cfg.h")
-    if os.path.exists(cfg_path):
-        m = re.search(r"^\s*#define\s+APP_NAME\s+(\S+)",
-                      open(cfg_path, encoding="utf-8").read(), re.M)
-        want = m.group(1) if m else ""
-        got = db_app_name(dbg[0].get("command") or " ".join(dbg[0].get("arguments", [])), root)
-        if want and got and want != got:
-            print(f"user_cfg.h 的 APP_NAME={want}，但 {a.db} 是按 app={got} 生成的（陈旧）。"
-                  f"\n请先跑：cmake --preset default", file=sys.stderr)
-            return 2
 
     for e in dbg:
         cmd = e.get("command") or " ".join(e.get("arguments", []))

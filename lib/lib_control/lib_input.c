@@ -1,9 +1,6 @@
 #include "lib_input.h"
 #include "lib_math_scalar.h"
 
-#ifndef LIB_INPUT_STANDALONE
-#include "app_cfg.h"
-#endif
 #ifdef LIB_INPUT_USED
 
 bool LibInputAxisUpdate(const LibInputAxisConfig_s *cfg, float raw, float *output)

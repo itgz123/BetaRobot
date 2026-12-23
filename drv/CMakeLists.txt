@@ -1,29 +1,27 @@
-# drv 层源文件
-set(MODULE_SOURCES
-    drv_sbus/drv_sbus.c
-    drv_dbus/drv_dbus.c
-    drv_bmi088/drv_bmi088.c
-    drv_ist8310/drv_ist8310.c
-    drv_daemon/drv_daemon.c
-    drv_tx_slot/drv_tx_slot.c
-    drv_vofa/drv_vofa.c
-    drv_motor/drv_dmmotor/drv_dmmotor.c
-    drv_motor/drv_rsmotor/drv_rsmotor.c
-    drv_motor/drv_lkmotor/drv_lkmotor.c
-    drv_motor/drv_djimotor_broadcast/drv_djimotor_broadcast.c
-    drv_motor/drv_lkmotor_broadcast/drv_lkmotor_broadcast.c
-    drv_super_cap_yq2027/drv_super_cap_yq2027.c
+betarobot_module(DRV_SBUS DEPENDS BSP_USART DAEMON SOURCES drv_sbus/drv_sbus.c)
+betarobot_module(DRV_DBUS DEPENDS BSP_USART DAEMON SOURCES drv_dbus/drv_dbus.c)
+betarobot_module(DRV_BMI088 DEPENDS BSP_GPIO BSP_SPI DAEMON SOURCES drv_bmi088/drv_bmi088.c)
+betarobot_module(DRV_IST8310 DEPENDS BSP_GPIO BSP_I2C DAEMON SOURCES drv_ist8310/drv_ist8310.c)
+betarobot_module(DAEMON DEPENDS BSP_DWT_CYCCNT SOURCES drv_daemon/drv_daemon.c)
+betarobot_module(DRV_TX_SLOT SOURCES drv_tx_slot/drv_tx_slot.c)
+betarobot_module(VOFA_API SOURCES drv_vofa/drv_vofa.c)
+betarobot_module(VOFA DEPENDS BSP_USART DRV_TX_SLOT VOFA_API)
+betarobot_module(DRV_DMMOTOR DEPENDS BSP_CAN DAEMON SOURCES drv_motor/drv_dmmotor/drv_dmmotor.c)
+betarobot_module(DRV_RSMOTOR DEPENDS BSP_CAN DAEMON SOURCES drv_motor/drv_rsmotor/drv_rsmotor.c)
+betarobot_module(DRV_LKMOTOR DEPENDS BSP_CAN DAEMON SOURCES drv_motor/drv_lkmotor/drv_lkmotor.c)
+betarobot_module(DRV_DJIMOTOR_BROADCAST DEPENDS BSP_CAN DAEMON SOURCES drv_motor/drv_djimotor_broadcast/drv_djimotor_broadcast.c)
+betarobot_module(DRV_LKMOTOR_BROADCAST DEPENDS BSP_CAN DAEMON SOURCES drv_motor/drv_lkmotor_broadcast/drv_lkmotor_broadcast.c)
+betarobot_module(DRV_SUPER_CAP_YQ2027 DEPENDS BSP_CAN DAEMON SOURCES drv_super_cap_yq2027/drv_super_cap_yq2027.c)
+betarobot_module(DRV_REFEREE2026 DEPENDS BSP_USART DAEMON LIB_CRC SOURCES
     drv_referee2026/public/referee2026_proto.c
-    # referee2026：模块根放暴露接口（四条链路共用的 Register/Config/Send + 收发内核），
-    # public 放协议层公共件，link_* 各放本链路的元信息表（只有类型与表，无函数）
     drv_referee2026/drv_referee2026.c
     drv_referee2026/link_common/referee2026_common.c
     drv_referee2026/link_video/referee2026_video.c
     drv_referee2026/link_none/referee2026_none.c
-    drv_referee2026/link_radar/referee2026_radar.c
-    drv_terminal_lite/drv_terminal_lite.c
-    drv_buzzer_simple/drv_buzzer_simple.c
-    # comm开始
+    drv_referee2026/link_radar/referee2026_radar.c)
+betarobot_module(DRV_TERMINAL_LITE DEPENDS BSP_USART DRV_TX_SLOT LIB_FORMAT SOURCES drv_terminal_lite/drv_terminal_lite.c)
+betarobot_module(DRV_BUZZER DEPENDS BSP_TIM LIB_MUSIC SOURCES drv_buzzer_simple/drv_buzzer_simple.c)
+betarobot_module(DRV_COMM DEPENDS BSP_CAN BSP_USART BSP_USB DAEMON LIB_CRC LIB_HAMMING SOURCES
     drv_comm/drv_comm.c
     drv_comm/media/comm_media.c
     drv_comm/media/comm_media_usart.c
@@ -34,11 +32,12 @@ set(MODULE_SOURCES
     drv_comm/proto/comm_proto.c
     drv_comm/proto/comm_proto_raw.c
     drv_comm/proto/comm_proto_custom.c
-    drv_comm/proto/comm_proto_ext.c
-    # comm结束
-)
+    drv_comm/proto/comm_proto_ext.c)
+betarobot_module(REFEREE2026_LINK_COMMON DEPENDS DRV_REFEREE2026)
+betarobot_module(REFEREE2026_LINK_VIDEO DEPENDS DRV_REFEREE2026)
+betarobot_module(REFEREE2026_LINK_NONE DEPENDS DRV_REFEREE2026)
+betarobot_module(REFEREE2026_LINK_RADAR DEPENDS DRV_REFEREE2026)
 
-# drv 层头文件路径
 set(MODULE_INCLUDE_DIRS
     drv_bmi088
     drv_ist8310

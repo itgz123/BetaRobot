@@ -5,7 +5,6 @@
  */
 
 #include "drv_bmi088.h"
-#include "app_cfg.h"
 
 #ifdef DRV_BMI088_USED
 

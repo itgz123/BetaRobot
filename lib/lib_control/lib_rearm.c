@@ -1,9 +1,6 @@
 #include "lib_rearm.h"
 #include <stddef.h>
 
-#ifndef LIB_REARM_STANDALONE
-#include "app_cfg.h"
-#endif
 #ifdef LIB_REARM_USED
 
 bool LibRearmInit(LibRearmInstance_s *inst, LibRearmPolicy_e policy)
