@@ -138,17 +138,35 @@ static void ResetLqr(AxisLiteLqr_s *axis)
 }
 #endif
 
+/** @brief 初始化时检查表节点的顺序、力矩幅值和有限性，未配置时沿用常量模型。 */
+static bool ValidLoadTable(const AxisLiteLoadTable_s *table)
+{
+    if (table->count == 0u)
+        return true;
+    if (table->points == NULL || table->count < 2u)
+        return false;
+    for (unsigned index = 0; index < table->count; ++index)
+    {
+        const AxisLiteLoadPoint_s *point = &table->points[index];
+        if (!Lib_Math_IsFinite(point->encoder) || !Lib_Math_IsFinite(point->bias) || !Lib_Math_IsFinite(point->coulomb) || point->coulomb < 0.0f)
+            return false;
+        if (index > 0u && point->encoder <= table->points[index - 1u].encoder)
+            return false;
+    }
+    return true;
+}
+
 /** @brief 保存三项独立配置，仅初始化所选激励和闭环需要的轨迹或状态反馈增益。 */
 int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_s *cfg)
 {
-    if (inst == NULL || cfg == NULL || cfg->loop > AXIS_PID_LITE_LQI || cfg->excitation > AXIS_LITE_EXC_JERK || (cfg->ff_mask & ~AXIS_LITE_FF_ALL))
+    if (inst == NULL || cfg == NULL || cfg->loop > AXIS_PID_LITE_LQI || cfg->excitation > AXIS_LITE_EXC_POSITION_SINE_SWEEP || (cfg->ff_mask & ~AXIS_LITE_FF_ALL))
     {
         return -1;
     }
 
     memset(inst, 0, sizeof(AxisPidLiteInstance));
-    if (!Lib_Math_IsFinite(cfg->params.gravity_offset) || !Lib_Math_IsFinite(cfg->params.torque_bias) || !Lib_Math_IsFinite(cfg->params.feedforward_delay_s) ||
-        cfg->params.feedforward_delay_s < 0.0f || !InitNotch(&inst->notch, &cfg->notch))
+    if (!Lib_Math_IsFinite(cfg->params.gravity_offset) || !Lib_Math_IsFinite(cfg->params.feedforward_delay_s) ||
+        cfg->params.feedforward_delay_s < 0.0f || !ValidLoadTable(&cfg->params.load_table) || !InitNotch(&inst->notch, &cfg->notch))
         return -1;
     inst->ff_mask = cfg->ff_mask;
     inst->excitation = cfg->excitation;
@@ -193,12 +211,25 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
 
     // 初始化正弦参数
     inst->sine_params = cfg->sine_params;
-
-    // 初始化多正弦叠加参数
     inst->multi_sine_params = cfg->multi_sine_params;
-
-    // 初始化多正弦扫频（逐频点单音）参数
     inst->sine_sweep_params = cfg->sine_sweep_params;
+    if (cfg->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP)
+    {
+        const SineSweepParam_s *sweep = &cfg->sine_sweep_params;
+        if (sweep->num_freqs == 0 || !Lib_Math_IsFinite(sweep->duration) || sweep->duration < 1e-6f ||
+            !Lib_Math_IsFinite(sweep->interval) || sweep->interval < 0.0f)
+            return -1;
+        for (uint8_t index = 0; index < sweep->num_freqs; ++index)
+        {
+            const float frequency = sweep->start_freq + index * sweep->freq_step;
+            if (!Lib_Math_IsFinite(frequency) || frequency <= 0.0f || !Lib_Math_IsFinite(sweep->amplitude_start + index * sweep->amplitude_step))
+                return -1;
+            // 位置给定必须回到 p0 且速度为零才能换档。力矩注入不要求整数周期。
+            const float cycles = frequency * sweep->duration;
+            if (cycles < 1.0f || cycles >= (float)UINT32_MAX || Lib_Math_Fabs(cycles - (float)(uint32_t)(cycles + 0.5f)) > 1e-4f)
+                return -1;
+        }
+    }
 
     // 初始化匀速摩擦辨识参数
     inst->friction_cv_params = cfg->friction_cv_params;
@@ -259,16 +290,47 @@ static inline float SafeGetRef(const float *ptr, float default_val)
     return Lib_Math_IsFinite(val) ? val : default_val;
 }
 
-/** @brief 按参考速度选取双向参数，摩擦力矩 = 库仑幅值 × tanh(v / 速度尺度) + 黏性系数 × v。 */
-static float CalcFriction(const AxisLiteParams_s *params, float speed)
+/** @brief 在非等距节点中二分定位，同一插值权重用于偏置和库仑幅值，表外不外推。 */
+static AxisLiteLoadPoint_s LookupLoad(const AxisLiteLoadTable_s *table, float encoder)
 {
+    const AxisLiteLoadPoint_s *points = table->points;
+    unsigned low = 0u;
+    unsigned high = table->count - 1u;
+    if (encoder <= points[low].encoder)
+        return points[low];
+    if (encoder >= points[high].encoder)
+        return points[high];
+    while (high - low > 1u)
+    {
+        const unsigned middle = (low + high) / 2u;
+        if (encoder < points[middle].encoder)
+            high = middle;
+        else
+            low = middle;
+    }
+    const float fraction = (encoder - points[low].encoder) / (points[high].encoder - points[low].encoder);
+    return (AxisLiteLoadPoint_s){.encoder = encoder,
+                                 .bias = points[low].bias + fraction * (points[high].bias - points[low].bias),
+                                 .coulomb = points[low].coulomb + fraction * (points[high].coulomb - points[low].coulomb)};
+}
+
+/** @brief 用当前机械角查负载、参考速度决定摩擦方向。零速只保留偏置；无表或机械角无效时用原模型。 */
+static float CalcFriction(const AxisLiteParams_s *params, float speed, float encoder)
+{
+    float bias = 0.0f;
+    float coulomb = speed > 0.0f ? params->friction_coulomb_pos : params->friction_coulomb_neg;
+    if (params->load_table.count != 0u && Lib_Math_IsFinite(encoder))
+    {
+        const AxisLiteLoadPoint_s load = LookupLoad(&params->load_table, encoder);
+        bias = load.bias;
+        coulomb = load.coulomb;
+    }
     if (speed == 0.0f)
-        return 0.0f;
-    const float coulomb = speed > 0.0f ? params->friction_coulomb_pos : params->friction_coulomb_neg;
+        return bias;
     const float viscous = speed > 0.0f ? params->friction_viscous_pos : params->friction_viscous_neg;
     const float width = params->friction_speed_deadband;
     const float direction = width > 0.0f ? Lib_Math_Tanh(speed / width) : Lib_Math_CopySign(1.0f, speed);
-    return coulomb * direction + viscous * speed;
+    return bias + coulomb * direction + viscous * speed;
 }
 
 /**
@@ -278,10 +340,10 @@ static float CalcFriction(const AxisLiteParams_s *params, float speed)
  *        用实际速度时，静止/过零处速度噪声会让 Coulomb 项在 ±Tc 之间跳变，
  *        相当于负阻尼，容易激起 5~20 Hz 极限环（见记 2026-11-23 qqq.csv）。
  */
-static inline void CalcFeedforward(AxisPidLiteInstance *inst, float ref_acc, float ff_speed)
+static inline void CalcFeedforward(AxisPidLiteInstance *inst, float ref_acc, float ff_speed, float encoder)
 {
     inst->params.inertia_ff = (inst->ff_mask & AXIS_LITE_FF_INERTIA) ? inst->params.inertia * ref_acc : 0.0f;
-    inst->params.friction_ff = (inst->ff_mask & AXIS_LITE_FF_FRICTION) ? CalcFriction(&inst->params, ff_speed) : 0.0f;
+    inst->params.friction_ff = (inst->ff_mask & AXIS_LITE_FF_FRICTION) ? CalcFriction(&inst->params, ff_speed, encoder) : 0.0f;
     inst->params.total_ff = inst->params.gravity_ff + inst->params.inertia_ff + inst->params.friction_ff;
     if (!Lib_Math_IsFinite(inst->params.total_ff))
     {
@@ -316,55 +378,22 @@ static float GenerateMultiSineTorque(const MultiSineParam_s *params, float time_
     return torque;
 }
 
-/**
- * @brief 生成多正弦扫频力矩设定值（逐频点单音，同一时间只有一个正弦）
- * @param params 扫频参数结构体指针
- * @param elapsed_us 延时结束后的累计时间 (μs)
- * @param frequency 输出本拍有效频点 (Hz)，由调用方预置为 0 表示间隔段
- * @return 叠加力矩 (Nm)
- * @note 第 i 个频点：0~duration 秒输出 amplitude·sin(2π·f_i·t_local)（初相 0），
- *       之后 duration~duration+interval 秒输出 0（等待），再切到下一频点；
- *       一轮结束后从第一频点循环。
- */
-static inline float GenerateSineSweepTorque(const SineSweepParam_s *params, uint64_t elapsed_us, float *frequency)
+/** @brief 位置与力矩共用同一档位时序。返回档内时间、频率和振幅，间隔内返回 false。 */
+static bool SweepSample(const SineSweepParam_s *params, uint64_t elapsed_us, float *time_s, float *frequency, float *amplitude)
 {
-    // 保护：无频点或单频时长非正时无法定义时序，直接返回 0
-    if (params->num_freqs == 0 || params->duration <= 0.0f)
-    {
-        return 0.0f;
-    }
-
-    float interval = (params->interval > 0.0f) ? params->interval : 0.0f;
-    float slot = params->duration + interval; // 单个频点占用时长 (s)
-    float cycle = slot * (float)params->num_freqs;
-    if (cycle <= 0.0f)
-    {
-        return 0.0f;
-    }
-
-    float t_cycle = CycleTime(elapsed_us, cycle);
-
-    uint8_t idx = (uint8_t)(t_cycle / slot);
-    if (idx >= params->num_freqs) // 浮点舍入兜底
-    {
-        idx = (uint8_t)(params->num_freqs - 1u);
-    }
-
-    float t_local = t_cycle - (float)idx * slot; // 本频点内部时间 (s)
-    if (t_local >= params->duration)
-    {
-        return 0.0f; // 频点间等待段：不输出正弦
-    }
-
-    float freq = params->start_freq + (float)idx * params->freq_step; // Hz
-    if (freq <= 0.0f)
-    {
-        return 0.0f;
-    }
-
-    *frequency = freq;
-    const float amplitude = params->amplitude_start + (float)idx * AmplitudeStep(params->amplitude_start, params->amplitude_end, params->num_freqs);
-    return amplitude * Lib_Math_Sin(M_2PI * freq * t_local);
+    if (params->num_freqs == 0 || !(params->duration >= 1e-6f))
+        return false;
+    const uint64_t duration_us = (uint64_t)(params->duration * 1e6 + 0.5);
+    const uint64_t interval_us = params->interval > 0.0f ? (uint64_t)(params->interval * 1e6 + 0.5) : 0;
+    const uint64_t slot_us = duration_us + interval_us;
+    const uint64_t local_us = elapsed_us % slot_us;
+    if (local_us >= duration_us)
+        return false;
+    const uint8_t index = (uint8_t)((elapsed_us / slot_us) % params->num_freqs);
+    *time_s = (float)local_us * 1e-6f;
+    *frequency = params->start_freq + index * params->freq_step;
+    *amplitude = params->amplitude_start + index * params->amplitude_step;
+    return *frequency > 0.0f;
 }
 
 /**
@@ -594,11 +623,18 @@ static float GenerateChirpTorque(const ChirpParam_s *params, float time_s, float
     return amplitude * Lib_Math_Sin(phase);
 }
 
-/** @brief 等待结束时从实测角零速起步，正常采样和延迟预览共用同一相位。 */
-static AxisLiteRef_s SineReference(const AxisPidLiteInstance *inst, float time_s)
+/** @brief 单频和逐档位置正弦共用同一静止端点与解析导数。预览可跨档，不改变本拍频率标记。 */
+static AxisLiteRef_s SineReference(const AxisPidLiteInstance *inst, uint64_t elapsed_us, float *marker)
 {
-    const float omega = M_2PI * inst->sine_params.freq;
-    const float amplitude = inst->sine_params.amplitude;
+    float time_s = (float)elapsed_us * 1e-6f;
+    float frequency = inst->sine_params.freq;
+    float amplitude = inst->sine_params.amplitude;
+    if (inst->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP &&
+        !SweepSample(&inst->sine_sweep_params, elapsed_us, &time_s, &frequency, &amplitude))
+        return (AxisLiteRef_s){.position = inst->base_angle};
+    if (marker != NULL)
+        *marker = frequency;
+    const float omega = M_2PI * frequency;
     float sine, cosine;
     Lib_Math_SinCos(omega * time_s, &sine, &cosine);
     return (AxisLiteRef_s){.position = inst->base_angle + amplitude * (1.0f - cosine),
@@ -678,8 +714,15 @@ static AxisLiteRef_s GenerateReference(AxisPidLiteInstance *inst, const AxisLite
         inst->injection_torque = GenerateMultiSineTorque(&inst->multi_sine_params, CycleTime(elapsed_us, inst->multi_sine_params.duration));
         break;
     case AXIS_LITE_EXC_TORQUE_SINE_SWEEP:
-        inst->injection_torque = GenerateSineSweepTorque(&inst->sine_sweep_params, elapsed_us, marker);
+    {
+        float time_s, amplitude, frequency;
+        if (SweepSample(&inst->sine_sweep_params, elapsed_us, &time_s, &frequency, &amplitude))
+        {
+            *marker = frequency;
+            inst->injection_torque = amplitude * Lib_Math_Sin(M_2PI * frequency * time_s);
+        }
         break;
+    }
     case AXIS_LITE_EXC_CV:
         target.speed = CalcFrictionCvVelocity(inst, angle);
         *marker = (float)(inst->cv_speed_index + 1u);
@@ -687,8 +730,8 @@ static AxisLiteRef_s GenerateReference(AxisPidLiteInstance *inst, const AxisLite
         target.position = inst->cv_position;
         break;
     case AXIS_LITE_EXC_SINE:
-        *marker = inst->sine_params.freq;
-        return SineReference(inst, (float)elapsed_us * 1e-6f);
+    case AXIS_LITE_EXC_POSITION_SINE_SWEEP:
+        return SineReference(inst, elapsed_us, marker);
     case AXIS_LITE_EXC_JERK:
 #ifdef LIB_TRAJ_USED
         return JerkReference(inst, elapsed_us, &inst->jerk_level_index, marker);
@@ -705,8 +748,8 @@ static AxisLiteRef_s PreviewReference(const AxisPidLiteInstance *inst, AxisLiteR
     const float preview = inst->params.feedforward_delay_s;
     if (!(inst->ff_mask & AXIS_LITE_FF_DELAY) || preview == 0.0f)
         return target;
-    if (inst->excitation == AXIS_LITE_EXC_SINE)
-        return SineReference(inst, (float)elapsed_us * 1e-6f + preview);
+    if (inst->excitation == AXIS_LITE_EXC_SINE || inst->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP)
+        return SineReference(inst, elapsed_us + (uint64_t)(preview * 1e6f + 0.5f), NULL);
 #ifdef LIB_TRAJ_USED
     if (inst->excitation == AXIS_LITE_EXC_JERK)
         return JerkReference(inst, elapsed_us + (uint64_t)(preview * 1e6f + 0.5f), NULL, NULL);
@@ -758,7 +801,7 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
     const float angle = Lib_Math_IsFinite(state->position) ? state->position / gear : 0.0f;
     const float speed = Lib_Math_IsFinite(state->speed) ? state->speed / gear : 0.0f;
     inst->params.gravity_ff =
-        (inst->ff_mask & AXIS_LITE_FF_GRAVITY) ? inst->params.gravity * Lib_Math_Cos(angle - inst->params.gravity_offset) + inst->params.torque_bias : 0.0f;
+        (inst->ff_mask & AXIS_LITE_FF_GRAVITY) ? inst->params.gravity * Lib_Math_Cos(angle - inst->params.gravity_offset) : 0.0f;
     inst->injection_torque = 0.0f;
     const uint64_t now_us = DWT_GetTimeUs();
     if (!inst->init_flag)
@@ -798,10 +841,11 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
 #endif
         }
         const float dt = CalcDt(inst, now_us);
-        motion_us = inst->excitation == AXIS_LITE_EXC_SINE ? now_us - inst->sine_start_us : elapsed_us - delay_us;
+        const bool position_sine = inst->excitation == AXIS_LITE_EXC_SINE || inst->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP;
+        motion_us = position_sine ? now_us - inst->sine_start_us : elapsed_us - delay_us;
         target = GenerateReference(inst, ref, angle, motion_us, dt, &marker);
         const AxisLiteRef_s predicted = PreviewReference(inst, target, motion_us);
-        CalcFeedforward(inst, predicted.acceleration, predicted.speed);
+        CalcFeedforward(inst, predicted.acceleration, predicted.speed, state->encoder);
         const float controller = CalcClosedLoop(inst, angle, speed, target.position, target.speed, dt);
         feedback = controller - inst->params.total_ff;
         output = controller + inst->injection_torque;

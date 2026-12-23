@@ -4,7 +4,8 @@
  * @author TRW
  * @date 2026-11-06
  *
- * @note total_ff = gravity * cos(pos - gravity_offset) + torque_bias + inertia * ff_acc + friction(ff_vel)
+ * @note total_ff = gravity * cos(pos - gravity_offset) + inertia * ff_acc + friction(encoder, ff_vel)
+ *       装表时 F = bias(encoder) + coulomb(encoder) × tanh(ff_vel / 速度尺度) + 黏性项，表和 encoder 使用同一机械零点。
  *       延迟补偿只提前 ff_acc 和 ff_vel；可选陷波作用于合力矩，不改变 PID 设定值。
  *
  * @note 默认串级（AXIS_PID_LITE_CASCADE）：
@@ -67,7 +68,7 @@ float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float m
  * @note setref = 轴侧总力矩 / gear_ratio。串级前馈进入速度环，并联前馈在两个 PID 之外相加。
  * @note vofa_enable 非零时从 vofa_base_ch 连续输出 15 路，起始通道 0 按 1 处理。
  *       +0～2：轴侧位置、速度、反馈力矩；+3～6：当前参考位置、速度、加速度、jerk。
- *       +7～9：重力、惯量、摩擦前馈；+10：净反馈力矩；+11：注入力矩（均为轴侧 Nm）。
+ *       +7～9：重力、惯量、摩擦前馈（含可选位置偏置）；+10：净反馈力矩；+11：注入力矩（均为轴侧 Nm）。
  *       +12：陷波后、限幅前的电机请求力矩；+13：CV/JERK 档号或正弦类频率 (Hz)；+14：激励时间 (s)。
  *       失能时由 App 调用 AxisPidLiteVofaDisabled 刷新反馈，不执行控制器。
  */

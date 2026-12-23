@@ -37,14 +37,15 @@ typedef struct
     float position; // 位置 (rad)，多圈累加值
     float speed;    // 速度 (rad/s)
     float torque;   // 力矩 (Nm)，仅用于 VOFA 观测，不参与控制律
+    float encoder;  // 位置负载表的实测机械角 (rad)，与表节点同坐标，不除以减速比；无表时不用填
 } AxisLiteState_s;
 
 /** @brief 前馈掩码，按位或组合。延迟只修正惯量、摩擦的取样时刻，不产生额外力矩。 */
 typedef enum : uint8_t
 {
     AXIS_LITE_FF_NONE = 0,           // 不输出模型前馈，反馈和力矩激励仍可独立工作
-    AXIS_LITE_FF_GRAVITY = 1u << 0,  // 实测角重力模型，含相位和常量偏置
-    AXIS_LITE_FF_FRICTION = 1u << 1, // 参考速度的双向 tanh 和黏性摩擦
+    AXIS_LITE_FF_GRAVITY = 1u << 0,  // 实测角重力模型，含相位
+    AXIS_LITE_FF_FRICTION = 1u << 1, // 参考速度的双向 tanh 和黏性摩擦，装表时包含位置偏置
     AXIS_LITE_FF_INERTIA = 1u << 2,  // 参考加速度乘惯量
     AXIS_LITE_FF_DELAY = 1u << 3,    // 提前 feedforward_delay_s
     /** 启用全部动力学前馈和延迟补偿，延迟为 0 时不提前。 */
@@ -54,15 +55,16 @@ typedef enum : uint8_t
 /** @brief 激励只生成运动参考或附加力矩，不决定是否运行 PID、是否补偿重力。 */
 typedef enum : uint8_t
 {
-    AXIS_LITE_EXC_NONE = 0,          // 静止参考，位置取延时结束时的实测角
-    AXIS_LITE_EXC_EXTERNAL,          // 使能后立即跟踪外部 p/v/a/j，不等待
-    AXIS_LITE_EXC_TORQUE_PULSE,      // 周期性有符号矩形力矩脉冲
-    AXIS_LITE_EXC_TORQUE_CHIRP,      // 连续线性扫频，间隔后从起始频率重扫
-    AXIS_LITE_EXC_TORQUE_MULTISINE,  // 周期多正弦叠加
-    AXIS_LITE_EXC_TORQUE_SINE_SWEEP, // 逐频点单音循环
-    AXIS_LITE_EXC_CV,                // 按实测行程换向，每往返一次切换速度档位
-    AXIS_LITE_EXC_SINE,              // 正弦位置及其解析导数
-    AXIS_LITE_EXC_JERK,              // 静止到静止的限 jerk 往返，使用 lib_traj_jerk
+    AXIS_LITE_EXC_NONE = 0,            // 静止参考，位置取延时结束时的实测角
+    AXIS_LITE_EXC_EXTERNAL,            // 使能后立即跟踪外部 p/v/a/j，不等待
+    AXIS_LITE_EXC_TORQUE_PULSE,        // 周期性有符号矩形力矩脉冲
+    AXIS_LITE_EXC_TORQUE_CHIRP,        // 连续线性扫频，间隔后从起始频率重扫
+    AXIS_LITE_EXC_TORQUE_MULTISINE,    // 周期多正弦叠加
+    AXIS_LITE_EXC_TORQUE_SINE_SWEEP,   // 逐档正弦力矩 (Nm)
+    AXIS_LITE_EXC_CV,                  // 按实测行程换向，每往返一次切换速度档位
+    AXIS_LITE_EXC_SINE,                // 连续单频位置正弦 (rad)
+    AXIS_LITE_EXC_JERK,                // 静止到静止的限 jerk 往返，使用 lib_traj_jerk
+    AXIS_LITE_EXC_POSITION_SINE_SWEEP, // 逐档位置正弦 (rad)，整周期回到静止端点后换档
 } AxisLiteExcitation_e;
 
 /** @brief 闭环类型；开环只去掉 PID，不失能电机，也不改变前馈和激励。 */
@@ -137,6 +139,21 @@ typedef struct
 /*============================================
  *              轴参数结构体
  *============================================*/
+/** @brief 位置负载表节点：偏置与运动方向无关，库仑幅值替代常量，不与常量相加。 */
+typedef struct
+{
+    float encoder; // 实测机械角 (rad)，严格递增，可非等距
+    float bias;    // 扣除世界角重力后的方向无关力矩 (Nm)
+    float coulomb; // 非负库仑幅值 (Nm)，正负方向共用
+} AxisLiteLoadPoint_s;
+
+/** @brief 只读位置负载表。节点数组在轴实例整个使用期间必须有效；count=0 保留原摩擦模型。 */
+typedef struct
+{
+    const AxisLiteLoadPoint_s *points; // 应用提供的常驻节点数组
+    uint16_t count;                    // 非空表至少两个节点，区间外取最近端点
+} AxisLiteLoadTable_s;
+
 /** @brief 输出侧动力学参数及本拍各项前馈力矩。 */
 typedef struct
 {
@@ -148,13 +165,13 @@ typedef struct
     float friction_viscous_pos;    // 正向粘性摩擦系数 (Nm·s/rad)
     float friction_viscous_neg;    // 负向粘性摩擦系数 (Nm·s/rad)
     float friction_speed_deadband; // tanh 速度尺度 (rad/s)，0 取极限 sign(v)，不平滑
-    float gravity_offset;          // 重力相位 (rad)，重力矩 = gravity × cos(实测角 − gravity_offset) + torque_bias
-    float torque_bias;             // 重力模型常量偏置 (Nm)
+    float gravity_offset;          // 重力相位 (rad)，重力矩 = gravity × cos(实测角 − gravity_offset)
     float feedforward_delay_s;     // 执行器延迟 (s)，只提前惯量和摩擦前馈，0 不提前
+    AxisLiteLoadTable_s load_table; // 可选：按实测编码器角插值位置偏置与库仑幅值，随 F 生效
     // 调试参数
     float gravity_ff;  // 重力前馈
     float inertia_ff;  // 惯量前馈
-    float friction_ff; // 摩擦前馈
+    float friction_ff; // 摩擦前馈，装表时包含方向无关的位置偏置
     float total_ff;    // 总前馈
 } AxisLiteParams_s;
 
@@ -175,7 +192,7 @@ typedef struct
 /*============================================
  *              正弦参数结构体
  *============================================*/
-/** @brief 等待结束首拍以实测角为静止端点，按 p0 + A(1 − cos(ωt)) 运动。 */
+/** @brief 连续单频位置正弦。等待结束首拍取实测角 p0，按 p0 + A(1 − cos(ωt)) 运动。 */
 typedef struct
 {
     float freq;      // 频率 (Hz)
@@ -185,7 +202,7 @@ typedef struct
 /*============================================
  *              多正弦叠加参数结构体
  *
- * 用于时域正交可分离最小二乘法辨识惯量、双向摩擦。
+ * 同时叠加多个频率的力矩，用于频响测试。惯量辨识用 POSITION_SINE_SWEEP 逐档切换位置正弦。
  * 频率自动设为 f_i = i / duration (i=1..num_freqs)，
  * 正交周期 = duration，满足 ∫₀ᵀ sin(2πfᵢt)·sin(2πfⱼt)dt = 0 (i≠j)。
  * 各频点振幅按序号线性插值，首末相等时为等幅叠加。
@@ -199,36 +216,27 @@ typedef struct
     uint8_t num_freqs;     // 正弦波数量
 } MultiSineParam_s;
 
-/*============================================
- *              多正弦扫频参数结构体
- *
- * 用于 AXIS_LITE_EXC_TORQUE_SINE_SWEEP：逐频点单音激励，
- * **同一时间只有一个正弦**（与 MultiSineParam_s 的同时多频叠加不同），
- * 便于逐频点观察稳态响应、逐点计算频响。
- *
- * 时序：第 i 个频点先输出 duration 秒正弦（初相 0，频率 f_i），
- *       再等待 interval 秒让系统稳定，然后切到下一频点；一轮结束后循环。
- *       f_i = start_freq + i * freq_step (i = 0 .. num_freqs-1)
- * 例如 start_freq=1, freq_step=1, num_freqs=3, duration=5, interval=1：
- *       5s@1Hz → 等 1s → 5s@2Hz → 等 1s → 5s@3Hz → 循环。
- *============================================*/
-/** @brief 逐频点正弦力矩，每次只激励一个频率，频点间暂停注入。 */
+/**
+ * @brief 逐档正弦。第 i 档从零相位开始，频率和振幅分别为起始值加 i 倍步进，末档间隔结束后循环。
+ * @note TORQUE_SINE_SWEEP 注入 A sin(ωt) 力矩，间隔内撤掉注入。
+ *       POSITION_SINE_SWEEP 给定 p0 + A(1 − cos(ωt))，每档须为整数周期，间隔内保持 p0。
+ */
 typedef struct
 {
-    float start_freq;      // 起始频率 (Hz)
-    float freq_step;       // 频率步进 (Hz)
-    float amplitude_start; // 第一频点振幅 (Nm)，只有一个频点时用此值
-    float amplitude_end;   // 最后一个频点振幅 (Nm)，中间按频点序号线性插值
-    float duration;        // 每个频点的正弦时长 (s)
-    float interval;        // 频点间等待时间 (s)，用于观察稳态/衰减
-    uint8_t num_freqs;     // 频点数量
+    float start_freq;      // 首档频率 (Hz)
+    float freq_step;       // 每档频率增量 (Hz)，0 表示同频
+    float amplitude_start; // 首档振幅，位置用 rad，力矩用 Nm
+    float amplitude_step;  // 每档振幅增量，0 表示等幅，负值递减
+    float duration;        // 每档正弦持续时间 (s)
+    float interval;        // 每档结束后的等待时间 (s)，含末档
+    uint8_t num_freqs;     // 总档数，同频变幅时也是振幅档数
 } SineSweepParam_s;
 
 /*============================================
  *              匀速摩擦辨识参数结构体
  *
  * 用于 AXIS_LITE_EXC_CV：依次给定 +speeds[0]、-speeds[0]、+speeds[1]、-speeds[1]……
- * 稳态段（加速度≈0）的力矩减去重力后即为摩擦，用于拟合库仑+粘性摩擦。
+ * 匀速段扣除重力后仍可能有位置负载，需按相同机械角和速率配对正反向数据。
  * - 限位模式 (wrap_mode=0)：在下限 limit_min 与上限 limit_max 之间往返，
  *   到达换向阈值后反向；阈值应留好速度环的减速余量（略小于机械限位）。
  * - wrap 模式 (wrap_mode=1)：正向连续转 turns 圈后反向，再反向连续转 turns 圈，
@@ -312,7 +320,7 @@ typedef struct
     ChirpParam_s chirp_params;            // 扫频参数
     SineParam_s sine_params;              // 正弦参数
     MultiSineParam_s multi_sine_params;   // 多正弦叠加参数
-    SineSweepParam_s sine_sweep_params;   // 多正弦扫频（逐频点单音）参数
+    SineSweepParam_s sine_sweep_params;   // 位置或力矩的逐档正弦参数
     FrictionCvParam_s friction_cv_params; // 匀速摩擦辨识参数
     PIDInstance pos_pid;                  // 位置环 PID（串级输出速度，并联输出力矩）
     PIDInstance vel_pid;                  // 速度环 PID（输出 = 力矩）
@@ -359,7 +367,7 @@ typedef struct
     SineParam_s sine_params;              // 正弦参数
     ChirpParam_s chirp_params;            // 扫频参数
     MultiSineParam_s multi_sine_params;   // 多正弦叠加参数
-    SineSweepParam_s sine_sweep_params;   // 多正弦扫频（逐频点单音）参数
+    SineSweepParam_s sine_sweep_params;   // 位置或力矩的逐档正弦参数
     FrictionCvParam_s friction_cv_params; // 匀速摩擦辨识参数
 
     // 双环 PID 配置（输出限幅/积分限幅/微分滤波/误差归一化等均由 lib_pid 掩码控制）
