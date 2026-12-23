@@ -2,9 +2,6 @@
 #include "lib_math_scalar.h"
 #include <stddef.h>
 
-#ifndef LIB_SIGNAL_STANDALONE
-#include "app_cfg.h"
-#endif
 #if defined(LIB_SIGNAL_USED) || defined(LIB_INPUT_USED) || defined(LIB_FAULT_USED)
 
 void LibSignalEdgeUpdate(LibSignalEdge_s *edge, bool input)

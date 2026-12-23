@@ -2,7 +2,7 @@
  * @file test_comm_proto_ext.c
  * @brief comm_proto_ext（扩展缩短汉明码 + CRC8 帧协议）PC 端集成测试，退出码 0 = PASS
  *
- * @note 用 tools/test_comm_proto_ext.sh 一键编译运行（gcc + 同目录 app_cfg.h 桩）。
+ * @note 用 tools/test_comm_proto_ext.sh 一键编译运行（gcc）。
  * @note 直接链接真实实现（comm_proto_ext.c / comm_proto.c / lib_hamming*.c / lib_crc*.c），
  *       不是参考模型 —— 验的是会上板的那份代码。
  * @note 检验项：

@@ -17,7 +17,7 @@
  * 本文件**不含任何链路特有知识**（命令码、长度、快照字段、过滤枚举），全部经 `core->info` /
  * `core->snap` / `core->filter` 取得 —— 改动链路的东西不该动到这里。
  *
- * 生效条件：`DRV_REFEREE2026_USED`（app_cfg.h 里开）且 `HAL_UART_MODULE_ENABLED`。
+ * 生效条件：`DRV_REFEREE2026_USED`（CMake 里开）且 `HAL_UART_MODULE_ENABLED`。
  * 未开时本文件编译为空 TU（与 public/referee2026_proto.c 同一写法）。
  */
 
@@ -27,7 +27,6 @@
 
 #include <string.h>
 
-#include "app_cfg.h" /* DRV_REFEREE2026_USED */
 #include "bsp_dwt.h" /* DWT_GetTimeUs —— ISR 里唯一可用的时基 */
 #include "lib_crc.h" /* LIB_CRC_TableCalc */
 

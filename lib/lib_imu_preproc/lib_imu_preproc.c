@@ -11,10 +11,6 @@
 
 #include "lib_imu_preproc.h"
 
-#ifndef LIB_IMU_PREPROC_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #ifdef LIB_IMU_PREPROC_USED
 
 #include <math.h> /* NAN / isfinite */

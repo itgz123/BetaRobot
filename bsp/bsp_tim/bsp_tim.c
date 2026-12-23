@@ -6,7 +6,6 @@
  */
 
 #include "bsp_tim.h"
-#include "app_cfg.h"
 
 #ifdef BSP_TIM_USED
 

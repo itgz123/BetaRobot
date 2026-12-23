@@ -84,7 +84,6 @@
 #ifndef __LIB_MOTOR_H
 #define __LIB_MOTOR_H
 
-#include "app_cfg.h"
 
 /* 依赖被组合的算法层：lib_pid（PID）+ lib_math（角度/限幅）（任一未开则整体不编译） */
 #if defined(LIB_MOTOR_USED) && defined(LIB_PID_USED) && defined(LIB_MATH_USED)

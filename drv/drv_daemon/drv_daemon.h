@@ -2,7 +2,6 @@
 #define __DRV_DAEMON_H
 
 #include <stdint.h>
-#include "app_cfg.h"
 
 /* app 侧 daemon 任务的建议调用周期（ms）。本模块不创建任务，由 app 决定实际周期 */
 #ifndef DAEMON_FREQ_MS

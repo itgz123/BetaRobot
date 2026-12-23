@@ -17,7 +17,6 @@
  */
 
 #include "bsp_spi.h"
-#include "app_cfg.h"
 
 #ifdef BSP_SPI_USED
 

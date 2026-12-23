@@ -10,7 +10,7 @@
  * 四条链路逐字同构，只定义一次，实现全在模块根的 drv_referee2026.c 里。本文件只提供
  * "本链路长什么样"——表、长度、快照成员的对应关系。
  *
- * 生效条件（两个开关都在 app_cfg.h 里开）：
+ * 生效条件（两个开关都在 CMake 里开）：
  *   `DRV_REFEREE2026_USED` && `REFEREE2026_LINK_COMMON_USED`，且 HAL 的 UART 模块开着。
  * 未开时本文件编译为空 TU；头文件里的声明仍在（见 referee2026_common.h 的说明）。
  */
@@ -18,8 +18,6 @@
 #include "referee2026_common.h"
 
 #include <stddef.h> /* offsetof —— 快照成员偏移的唯一出处 */
-
-#include "app_cfg.h" /* DRV_REFEREE2026_USED / REFEREE2026_LINK_COMMON_USED */
 
 #if defined(DRV_REFEREE2026_USED) && defined(REFEREE2026_LINK_COMMON_USED) && defined(HAL_UART_MODULE_ENABLED)
 

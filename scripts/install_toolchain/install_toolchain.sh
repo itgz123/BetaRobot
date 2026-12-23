@@ -45,10 +45,10 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ASSUME_YES=0
 CHECK_ONLY=0
 
-# CMakePresets.json 是 schema v6、cmake_minimum_required(VERSION 3.23)，
+# CMakePresets.json 是 schema v6、cmake_minimum_required(VERSION 3.25)，
 # 低于这个版本的 cmake 会直接拒绝配置。
 CMAKE_MIN_MAJOR=3
-CMAKE_MIN_MINOR=23
+CMAKE_MIN_MINOR=25
 
 # ARM 交叉工具链的官方下载页。2026-10 起从 developer.arm.com 迁到 GitLab，
 # 旧地址 .../downloads/-/arm-gnu-toolchain-downloads 现在只做 301 跳转。
@@ -235,7 +235,7 @@ deps_for() {
 	debian)
 		cat <<'EOD'
 git|git|Git 版本控制（主仓库 + 嵌套的 app 仓库）|req
-cmake|cmake|CMake 构建系统（preset 要求 >= 3.23）|req
+cmake|cmake|CMake 构建系统（preset 要求 >= 3.25）|req
 ninja|ninja-build|Ninja 生成器（preset 用 Ninja Multi-Config）|req
 openocd|openocd|OpenOCD（DAPlink 下载 / Cortex-Debug 调试）|req
 clang-format|clang-format|clang-format（VSCode "format" 任务）|opt
@@ -250,7 +250,7 @@ EOD
 	fedora)
 		cat <<'EOD'
 git|git|Git 版本控制（主仓库 + 嵌套的 app 仓库）|req
-cmake|cmake|CMake 构建系统（preset 要求 >= 3.23）|req
+cmake|cmake|CMake 构建系统（preset 要求 >= 3.25）|req
 ninja|ninja-build|Ninja 生成器（preset 用 Ninja Multi-Config）|req
 openocd|openocd|OpenOCD（DAPlink 下载 / Cortex-Debug 调试）|req
 clang-format|clang-tools-extra|clang-format（VSCode "format" 任务）|opt
@@ -265,7 +265,7 @@ EOD
 	arch)
 		cat <<'EOD'
 git|git|Git 版本控制（主仓库 + 嵌套的 app 仓库）|req
-cmake|cmake|CMake 构建系统（preset 要求 >= 3.23）|req
+cmake|cmake|CMake 构建系统（preset 要求 >= 3.25）|req
 ninja|ninja|Ninja 生成器（preset 用 Ninja Multi-Config）|req
 openocd|openocd|OpenOCD（DAPlink 下载 / Cortex-Debug 调试）|req
 clang-format|clang|clang-format（VSCode "format" 任务）|opt
@@ -280,7 +280,7 @@ EOD
 	suse)
 		cat <<'EOD'
 git|git|Git 版本控制（主仓库 + 嵌套的 app 仓库）|req
-cmake|cmake|CMake 构建系统（preset 要求 >= 3.23）|req
+cmake|cmake|CMake 构建系统（preset 要求 >= 3.25）|req
 ninja|ninja|Ninja 生成器（preset 用 Ninja Multi-Config）|req
 openocd|openocd|OpenOCD（DAPlink 下载 / Cortex-Debug 调试）|req
 clang-format|clang-tools|clang-format（VSCode "format" 任务）|opt
@@ -295,7 +295,7 @@ EOD
 	alpine)
 		cat <<'EOD'
 git|git|Git 版本控制（主仓库 + 嵌套的 app 仓库）|req
-cmake|cmake|CMake 构建系统（preset 要求 >= 3.23）|req
+cmake|cmake|CMake 构建系统（preset 要求 >= 3.25）|req
 ninja|ninja|Ninja 生成器（preset 用 Ninja Multi-Config）|req
 openocd|openocd|OpenOCD（DAPlink 下载 / Cortex-Debug 调试）|req
 clang-format|clang-extra-tools|clang-format（VSCode "format" 任务）|opt
@@ -311,7 +311,7 @@ EOD
 }
 
 # -----------------------------------------------------------------------------
-# cmake 版本（不是"装了就行"：preset 是 schema v6，低于 3.23 直接配置失败）
+# cmake 版本（不是"装了就行"：preset 是 schema v6，低于 3.25 直接配置失败）
 # -----------------------------------------------------------------------------
 cmake_ok() {
 	command -v cmake >/dev/null 2>&1 || return 1
@@ -432,7 +432,7 @@ info "脚本目录 : $SCRIPT_DIR"
 
 if [ -z "$PM" ]; then
 	warn "无法识别包管理器，系统依赖需要你手动安装。"
-	warn "必需的四项：git / cmake(>=3.23) / ninja / openocd"
+	warn "必需的四项：git / cmake(>=3.25) / ninja / openocd"
 fi
 
 # ---- 逐个检测依赖 ----------------------------------------------------------
@@ -548,11 +548,11 @@ fi
 cat <<EOF
 
 ${C_BLD}后续步骤${C_RST}（在仓库根目录执行）
-  1. 编译当前 app（由 user_cfg.h 的 APP_NAME 决定）：
+  1. 在应用仓库根目录编译：
        cmake --preset default && cmake --build --preset Debug
   2. 下载到板子（对应 VSCode 任务 "download dap"）：
        cmake --build --preset Debug --target download_dap
-  3. 调试：VSCode 的 Cortex-Debug（用 build/active/Debug/openocd_daplink.cfg）
+  3. 调试：VSCode 的 Cortex-Debug（用 build/debug/openocd_daplink.cfg）
 
   提示：非 root 跑 openocd 需要 udev 规则，否则每次都得 sudo。
         规则文件由 openocd 包自带（Debian/Fedora 都在 /usr/share/openocd/contrib/）：

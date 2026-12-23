@@ -34,9 +34,8 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "lib_format.h"
-#include "app_cfg.h"
 
-/*============ 配置（可在 app_cfg.h 中预定义覆盖） ============*/
+/*============ 配置（可在 CMake 中预定义覆盖） ============*/
 
 /* 单条日志最大长度（静态池每缓冲大小） */
 #ifndef LOG_LEN_MAX

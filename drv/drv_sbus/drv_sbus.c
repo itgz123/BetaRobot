@@ -8,7 +8,6 @@
  */
 
 #include "drv_sbus.h"
-#include "app_cfg.h"
 
 #ifdef DRV_SBUS_USED
 

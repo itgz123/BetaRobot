@@ -1,7 +1,3 @@
-#ifndef LIB_LQR_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #include "lib_lqr.h"
 
 #ifdef LIB_LQR_USED

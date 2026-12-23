@@ -70,10 +70,6 @@
 
 #include "lib_traj_jerk.h"
 
-#ifndef LIB_TRAJ_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #ifdef LIB_TRAJ_USED
 
 #include <float.h>

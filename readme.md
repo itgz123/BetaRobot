@@ -1,48 +1,64 @@
 # BetaRobot
 
-```
- ____       _        ____       _           _
-| __ )  ___| |_ __ _|  _ \ ___ | |__   ___ | |_
-|  _ \ / _ \ __/ _` | |_) / _ \| '_ \ / _ \| __|
-| |_) |  __/ || (_| |  _ < (_) | |_) | (_) | |_
-|____/ \___|\__\__,_|_| \_\___/|_.__/ \___/ \__|
-```
+BetaRobot 是应用仓库中的 Git 子模块。应用创建固件 target，框架为其添加源码、板级配置和构建规则。请打开应用根目录，而不是单独配置框架。
 
-### 快速开始：
+## 新建应用
 
-下载脚本并运行（脚本会拉主仓库、拉 app 模板仓库、生成 `user_cfg.h`）：
-
-`Linux` / `macOS`：
+在空的 Git 应用仓库中运行（Python 3、CMake ≥ 3.25、Ninja、支持 C23 的 `arm-none-eabi-gcc/g++`，本机验证版本为 GCC 15.2）：
 
 ```bash
-curl -fsSLO https://raw.githubusercontent.com/itgz123/BetaRobot/main/scripts/setup_project/setup_project.sh && bash setup_project.sh
+git submodule add git@github.com:itgz123/BetaRobot.git BetaRobot
+python3 BetaRobot/scripts/init_app.py --board DM_MC02
+cmake --preset default
+cmake --build --preset Debug
+cmake --build --preset Release
 ```
 
-`Windows`（`PowerShell`，Win10/11 默认）：
+脚本交互选择模板，回车复制基本工程。`--list` 列出每项用途，`--copy .vscode .editorconfig` 仅复制指定项。已存在的文件和目录一律跳过。脚本在 `CMakeLists.txt` 中填入板型和自定义目录，原样复制 `.vscode`。默认入口 `app/app.c` 为空，不会启动电机。
 
-```powershell
-curl.exe -fsSLO https://raw.githubusercontent.com/itgz123/BetaRobot/main/scripts/setup_project/setup_project.bat
-.\setup_project.bat
+应用根目录名就是固件目标名和输出文件名，须为合法的 CMake 目标名（例如 `my_robot`）。用 VS Code 打开应用根目录，`launch.json` 通过 `${workspaceFolderBasename}` 定位 ELF，无需手改。若移动或重命名应用目录，请清理旧的 `build/` 后重新配置和编译。
+
+已有应用只需 `git submodule update --init BetaRobot`，无需每次重新复制模板。应用的 gitlink 记录框架提交，不记录未提交的工作区修改。更新时先提交并推送框架，再在应用中 `git add BetaRobot` 并提交。不要对含本地修改的子模块强制更新。
+
+## 板型、CubeMX 和映射
+
+| CMake 变量 | 作用 |
+|---|---|
+| `BETAROBOT_BOARD` | `DM_MC02`、`DJI_A`、`DJI_C`。选择 CPU、FPU、启动文件、链接脚本、`bsp_board.h`、SVD 和 OpenOCD 配置。 |
+| `BETAROBOT_HAL_CONFIG` | 框架 `cubemx/` 下的工程名，留空时与板型同名。 |
+| `BETAROBOT_HAL_DIR` | 应用自己的 CubeMX 根目录，非空时优先于内置工程。 |
+| `BETAROBOT_BSP_MAP_DIR` | 应用的 `bsp_map.h` 和 `bsp_map.c` 所在目录，覆盖 `bsp/bsp_map/<板型>`，不会同时编译两份映射。 |
+
+```bash
+python3 BetaRobot/scripts/init_app.py --board DM_MC02 --copy cubemx bsp_map
+cmake --preset default -DBETAROBOT_HAL_DIR:PATH=./cubemx -DBETAROBOT_BSP_MAP_DIR:PATH=./bsp_map
 ```
 
-`Windows`（`cmd`）：
+要让团队同步选择，在应用 CMake 中设置基于 `${CMAKE_CURRENT_SOURCE_DIR}` 的路径；`-D` 值仅保存在本机构建缓存。切回默认可传 `-DBETAROBOT_HAL_DIR= -DBETAROBOT_BSP_MAP_DIR=`。更换板型不要复用其他 MCU 的 CubeMX 工程。
 
-```bat
-curl.exe -fsSLO https://raw.githubusercontent.com/itgz123/BetaRobot/main/scripts/setup_project/setup_project.bat && setup_project.bat
+使用 CubeMX 的 CMake 导出，保留 `cmake/stm32cubemx/CMakeLists.txt` 中的 `MX_Application_Src`、`MX_Include_Dirs`、`MX_Defines_Syms` 和驱动/中间件源码清单。框架使用板型对应的启动文件和链接脚本。板级固定特性在 `cubemx/board_config/<板型>/bsp_board.h`；应用映射包含此头，按实际外设修改 HAL 头文件、枚举、句柄、通道和 `BSPInit`。自行生成 HAL 时须保留应用入口 `function_in_main_c()` 及所需的 TIM、USB、RTOS 回调；不要重复定义这些入口。复制框架自带的工程时启用 `BSP_TIM`、`BSP_USB`。
+
+## 依赖和编译策略
+
+```cmake
+cmake_minimum_required(VERSION 3.25)
+cmake_path(GET CMAKE_CURRENT_SOURCE_DIR FILENAME APP_NAME)
+project("${APP_NAME}" LANGUAGES C CXX ASM)
+add_subdirectory(BetaRobot)
+add_executable(${PROJECT_NAME} app/app.c)
+target_include_directories(${PROJECT_NAME} PRIVATE app)
+set(BETAROBOT_BOARD DM_MC02)
+betarobot_use(DRVLIB_BMI088_KALMAN_ESKF DRV_DMMOTOR DRV_SBUS LIB_AXIS_PID_LITE LIB_TRAJ)
+betarobot_firmware(${PROJECT_NAME} DISASSEMBLY READELF)
+betarobot_jsf_av(${PROJECT_NAME} WARNINGS STACK_USAGE)
 ```
 
-> 两个终端有三点差别，混用会报错：`PowerShell` 里 `curl` 是 `Invoke-WebRequest` 的别名（必须写 `curl.exe`）、`&&` 不是合法语句分隔符（得分两行）、当前目录的脚本要加 `.\` 前缀。`cmd` 才可以一行写完。
+每个应用目录一个固件。`betarobot_use()` 可多次调用，参数不带 `_USED`；模块在 `bsp`、`hal`、`lib`、`drv`、`drvlib` 的 `CMakeLists.txt` 中登记。框架解析传递依赖，选择源文件，通过 `target_compile_definitions` 向同一固件传递开关，不生成配置头，不启用的开关不定义。串口、查表精度等参数由应用调用 `target_compile_definitions` 指定。`DISASSEMBLY` 和 `READELF` 可省略。`betarobot_jsf_av` 可不调用、列出部分规则或传 `ALL`，详见 `MyCMakeLists.md`。
 
-> 地址必须用 `raw.githubusercontent.com`（直接返回文件内容），不能写成 `github.com/.../blob/...` —— 那是网页地址，`curl` 下来是一份 HTML。
-> `raw.githubusercontent.com` 不通时可以用 jsDelivr CDN 兜底：把 `https://raw.githubusercontent.com/itgz123/BetaRobot/main/` 换成 `https://cdn.jsdelivr.net/gh/itgz123/BetaRobot@main/`，其余不变。代价是分支引用有 12 小时边缘缓存，改了脚本不会立刻生效。
+`LIB_MALLOC` 需要 `Middlewares/Third_Party/umm_malloc`；`LIB_TFLM` 需要 `tflite-micro`、`CMSIS-NN` 和 `flatbuffers`。在应用根目录执行 `git -C BetaRobot submodule update --init Middlewares/Third_Party/<名称>`，构建不会主动联网。
 
-> 仓库是公开的，脚本克隆时依次尝试 `SSH(22)` → `SSH(443)` → `HTTPS`，任一成功即停，所以没配 SSH 密钥也能用。
-> 若连 `github.com` 整个不通，用镜像前缀重跑（三选一）：
->
-> - `cmd`：`set BETAROBOT_GIT_MIRROR=https://<镜像>/`，再运行 `setup_project.bat`
-> - `PowerShell`：`$env:BETAROBOT_GIT_MIRROR='https://<镜像>/'`，再运行 `.\setup_project.bat`
-> - `bash`：`BETAROBOT_GIT_MIRROR=https://<镜像>/ bash setup_project.sh`
+## 本机设置
 
-### 文档：
+`python3 BetaRobot/scripts/init_app.py --check` 查看应用和框架 Git 配置来源及 hook 文件。`--git-lf` 在复制模板时显式设置应用仓库本地 `core.autocrlf=input`、`core.eol=lf`，不改全局配置或现有文件。Git 不同步 `.git/config`、本地 hooks、工具链、PATH、OpenOCD/udev 权限和 CMake 缓存。旧时间戳 hook 已废弃；旧克隆仅在 `core.hooksPath` 指向 `.githooks` 时才需取消该本地值。
 
-[GitHub Pages](https://itgz123.github.io/BetaRobot/)
+提交到应用的 `.gitattributes` 管理该仓库的文本 LF 和二进制例外，不替子模块配置 Git。`.editorconfig` 和 `.vscode/settings.json` 建议编辑器使用 UTF-8/LF，编译器也显式使用 UTF-8。Git 的 `i18n.*Encoding` 只涉及提交信息，不转换源文件编码。

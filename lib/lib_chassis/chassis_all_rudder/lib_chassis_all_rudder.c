@@ -6,7 +6,6 @@
  */
 
 #include "lib_chassis_all_rudder.h"
-#include "app_cfg.h"
 
 #ifdef LIB_CHASSIS_ALL_RUDDER_USED
 

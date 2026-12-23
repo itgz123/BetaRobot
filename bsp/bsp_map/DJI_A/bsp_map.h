@@ -8,26 +8,9 @@
 #include "i2c.h"
 #include "adc.h"
 #include "dac.h"
-#include "bsp.h"
+#include "bsp_board.h"
 
-void BSPInit();
-
-/*============================================
- *              硬件特性配置
- *============================================*/
-#define CPU_CORE CORTEX_M4
-#define BSP_CAN_IP BSP_CAN_IP_BXCAN
-#define HAS_FPU 1
-#define HAS_DSP 1
-#define HAS_CORDIC 0
-#define HAS_CRC 1
-#define HAS_FMAC 0
-#define HAS_MPU 1
-#define HAS_RAMECC 0
-
-#define DMA_RAM
-#define ITCM_RAM
-#define ALIGN_4
+void BSPInit(void);
 
 /*============================================
  *              映射结构体类型

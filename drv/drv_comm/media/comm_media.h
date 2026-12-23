@@ -18,7 +18,6 @@
 #define COMM_MEDIA_H
 
 #include <stdint.h>
-#include "app_cfg.h"
 #include "drv_daemon.h" /* DaemonInstance：链路对端看门狗（drv 层共享，无环） */
 /* 依赖单向：drv_comm.h → comm_media.h；本头自包含，勿 include drv_comm.h（防环） */
 

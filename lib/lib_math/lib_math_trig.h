@@ -4,13 +4,12 @@
  *
  * @note 本文件封装三角函数、平方根、反余弦等数学函数
  * @note 全部使用 C 标准库 math.h（libm）实现，不依赖 CMSIS-DSP；
- *       若 app_cfg.h 定义了 LIB_MATH_TRIG_LUT_USED，
+ *       若 CMake 定义了 LIB_MATH_TRIG_LUT_USED，
  *       Lib_Math_Sin/Cos/SinCos 三个三角函数改用自研查表法
  *       （Lib_Math_SinLUT/CosLUT/SinCosLUT，见 lib_math_trig_lut.h）。
  *
  * @note 依赖：
  *       - <math.h>：标准库三角函数
- *       - app_cfg.h：仅用于读取 LIB_MATH_TRIG_LUT_USED 开关
  *       - lib_math_trig_lut.h：查表接口（供 LUT 分支调用）
  */
 
@@ -19,14 +18,6 @@
 
 #include <stdint.h>
 #include <math.h>
-
-/* 配置入口（与 lib_math_trig_lut.h 一致）：
- *   固件编译——include app_cfg.h，读取 LIB_MATH_TRIG_LUT_USED；
- *   PC 独立检验——定义 LIB_MATH_TRIG_LUT_STANDALONE 跳过 app_cfg.h
- *   （PC 端不引入工程配置），命令行直接 -D LIB_MATH_TRIG_LUT_USED 显式开启。 */
-#ifndef LIB_MATH_TRIG_LUT_STANDALONE
-#include "app_cfg.h"
-#endif
 
 /* 查表接口须在本文件分发函数之前可见（lib_math_matrix.h / vector.h /
  * transform.h / quat.h 等子模块直接 include 本头，也能解析 Lib_Math_*LUT） */

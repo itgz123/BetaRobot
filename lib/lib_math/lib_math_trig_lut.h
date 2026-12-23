@@ -8,8 +8,8 @@
  *       [0,π/2] 表 + 象限映射，省 flash）、1=FULL（2π 完整周期表，无象限映射，速度优先）。
  *       LIB_MATH_TRIG_TABLE_SIZE = 区间数（QUARTER 满精度档 M=2048，FULL 满精度档 N=8192，同精度 N=4M）。
  * @note 配置入口（共用同一套 SPEED/PREC → KIND/SIZE 映射）：
- *       1) 固件：app_cfg.h 定义 LIB_MATH_TRIG_LUT_USED、SPEED(0|1)、PREC(0..3)；
- *       2) PC 检验：定义 LIB_MATH_TRIG_LUT_STANDALONE 跳过 app_cfg.h，命令行
+ *       1) 固件：CMake 定义 LIB_MATH_TRIG_LUT_USED、SPEED(0|1)、PREC(0..3)；
+ *       2) PC 检验：命令行
  *          -D LIB_MATH_TRIG_LUT_SPEED/PREC 选档（见 tools/test_trig_lut.sh）。
  * @note 本文件仅依赖 <stdint.h>/<stddef.h>，无 CMSIS/libm 依赖，可在 PC 端直接编译检验
  */
@@ -20,21 +20,11 @@
 #include <stdint.h>
 #include <stddef.h>
 
-/* 配置入口：
- *   固件编译——include app_cfg.h（lib 层可包含的唯一 app 文件），从中获取
- *   LIB_MATH_TRIG_LUT_USED/SPEED/PREC；
- *   PC 独立检验（tools/test_trig_lut.sh）——定义 LIB_MATH_TRIG_LUT_STANDALONE
- *   跳过 app_cfg.h（PC 端不引入工程配置），命令行直接 -D SPEED/PREC，
- *   与 app_cfg.h 走同一高层入口、覆盖任意一档。 */
-#ifndef LIB_MATH_TRIG_LUT_STANDALONE
-#include "app_cfg.h"
-#endif
-
 /*============================================
- *            启用开关（app_cfg.h）
+ *            启用开关（CMake）
  *============================================*/
 
-/* 仅在 app_cfg.h 定义了 LIB_MATH_TRIG_LUT_USED 时本模块才编译表与接口；
+/* 仅在 CMake 定义了 LIB_MATH_TRIG_LUT_USED 时本模块才编译表与接口；
  * 未定义时本头为空、表不占 flash（若调用 Lib_Math_*LUT 将编译报错）。 */
 #ifdef LIB_MATH_TRIG_LUT_USED
 
@@ -69,7 +59,7 @@
 #error "LIB_MATH_TRIG_LUT_SPEED 必须为 0（四分之一表）或 1（2π 全周期表）"
 #endif
 #else
-#error "LIB_MATH_TRIG_LUT_SPEED 与 LIB_MATH_TRIG_LUT_PREC 须同时定义（app_cfg.h 或 -D）"
+#error "LIB_MATH_TRIG_LUT_SPEED 与 LIB_MATH_TRIG_LUT_PREC 须同时定义（CMake 或 -D）"
 #endif
 
 /*============================================

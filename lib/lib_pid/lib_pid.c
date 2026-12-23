@@ -20,7 +20,6 @@
  */
 
 #include "lib_pid.h"
-#include "app_cfg.h"
 
 #ifdef LIB_PID_USED
 

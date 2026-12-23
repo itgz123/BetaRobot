@@ -1,30 +1,25 @@
-# bsp 层源文件
-set(MODULE_SOURCES
-    bsp_app/bsp_app.c
-    bsp_sys_status/bsp_sys_status.c
-    bsp_dwt/bsp_dwt_cyccnt.c
-    bsp_dwt/bsp_dwt_perf.c
-    bsp_dwt/bsp_dwt_compare.c
-    bsp_dwt/bsp_dwt_pcsample.c
-    bsp_gpio/bsp_gpio.c
-    bsp_log/bsp_log.c
-    bsp_spi/bsp_spi.c
-    bsp_i2c/bsp_i2c.c
-    bsp_tim/bsp_tim.c
-    bsp_usart/bsp_usart.c
-    bsp_adc/bsp_adc.c
+betarobot_module(BSP_APP DEPENDS BSP_FREERTOS BSP_DWT_CYCCNT BSP_SYS_STATUS SOURCES bsp_app/bsp_app.c)
+betarobot_module(BSP_SYS_STATUS SOURCES bsp_sys_status/bsp_sys_status.c)
+betarobot_module(BSP_DWT_CYCCNT SOURCES bsp_dwt/bsp_dwt_cyccnt.c)
+betarobot_module(BSP_DWT_PERF SOURCES bsp_dwt/bsp_dwt_perf.c)
+betarobot_module(BSP_DWT_COMPARE SOURCES bsp_dwt/bsp_dwt_compare.c)
+betarobot_module(BSP_DWT_PCSAMPLE SOURCES bsp_dwt/bsp_dwt_pcsample.c)
+betarobot_module(BSP_GPIO DEPENDS BSP_DWT_CYCCNT SOURCES bsp_gpio/bsp_gpio.c)
+betarobot_module(BSP_LOG DEPENDS BSP_USART LIB_FORMAT SOURCES bsp_log/bsp_log.c)
+betarobot_module(BSP_SPI DEPENDS BSP_DWT_CYCCNT SOURCES bsp_spi/bsp_spi.c)
+betarobot_module(BSP_I2C DEPENDS BSP_DWT_CYCCNT SOURCES bsp_i2c/bsp_i2c.c)
+betarobot_module(BSP_TIM DEPENDS BSP_DWT_CYCCNT SOURCES bsp_tim/bsp_tim.c)
+betarobot_module(BSP_USART DEPENDS BSP_DWT_CYCCNT SOURCES bsp_usart/bsp_usart.c)
+betarobot_module(BSP_ADC SOURCES bsp_adc/bsp_adc.c)
+betarobot_module(BSP_CAN DEPENDS BSP_DWT_CYCCNT SOURCES
     bsp_can/bsp_fdcan.c
-    bsp_can/bsp_bxcan.c
-    bsp_freertos/bsp_freertos.c
-    bsp_freertos_status/bsp_freertos_status.c
-    bsp_usb/bsp_usb.c
-    # 栈保护运行期（__stack_chk_guard / __stack_chk_fail）。不受 app_cfg.h 的
-    # BSP_*_USED 门控：它必须与编译期的 -fstack-protector-strong 同生共死，
-    # 由顶层 CMakeLists.txt 的 JSF_AV_STACK_PROTECTOR 决定编译内容。
-    bsp_stack_guard/bsp_stack_guard.c
-)
+    bsp_can/bsp_bxcan.c)
+betarobot_module(BSP_FREERTOS SOURCES bsp_freertos/bsp_freertos.c)
+betarobot_module(BSP_FREERTOS_STATUS DEPENDS BSP_FREERTOS BSP_DWT_CYCCNT SOURCES bsp_freertos_status/bsp_freertos_status.c)
+betarobot_module(BSP_USB DEPENDS BSP_DWT_CYCCNT SOURCES bsp_usb/bsp_usb.c)
+betarobot_module(BSP_STACK_GUARD SOURCES bsp_stack_guard/bsp_stack_guard.c)
+betarobot_module(BSP_CAN_LIST_LUT DEPENDS BSP_CAN)
 
-# bsp 层头文件路径
 set(MODULE_INCLUDE_DIRS
     .
     bsp_assert

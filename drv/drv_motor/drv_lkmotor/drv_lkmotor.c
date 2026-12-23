@@ -11,7 +11,6 @@
  */
 
 #include "drv_lkmotor.h"
-#include "app_cfg.h"
 
 #ifdef DRV_LKMOTOR_USED
 

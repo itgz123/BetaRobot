@@ -14,10 +14,6 @@
 #include "lib_eskf.h"
 #include "lib_kf_core.h" /* 与 lib_lkf / lib_ekf 共用的 KF 代数内核 */
 
-#ifndef LIB_ESKF_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #ifdef LIB_ESKF_USED
 
 /*============================ 私有函数 ============================*/

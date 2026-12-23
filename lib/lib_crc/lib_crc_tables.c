@@ -5,7 +5,6 @@
 
 #include "lib_crc.h"
 #include "lib_crc_tables.h"
-#include "app_cfg.h"
 
 /* 以下为生成器排版的定宽内容，重排会与下次生成冲突，故关闭格式化 */
 // clang-format off

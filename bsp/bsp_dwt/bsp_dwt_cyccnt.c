@@ -6,7 +6,6 @@
  */
 
 #include "bsp_dwt_cyccnt.h"
-#include "app_cfg.h"
 
 #ifdef BSP_DWT_CYCCNT_USED
 

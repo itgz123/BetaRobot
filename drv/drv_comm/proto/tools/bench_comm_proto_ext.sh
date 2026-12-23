@@ -2,8 +2,6 @@
 # bench_comm_proto_ext.sh — comm_proto_ext 单帧耗时测量（评估 ISR / 控制周期预算）
 #
 # 用法：./bench_comm_proto_ext.sh
-#   与 test_comm_proto_ext.sh 同样的编译方式（真实实现 + 同目录 app_cfg.h 桩，
-#   -I . 必须排在前面，否则引号包含会先命中工程里的真 app_cfg.h）。
 # 输出：bench_comm_proto_ext.log，退出码 0=PASS / 非 0=FAIL。
 set -u
 cd "$(dirname "$0")" || exit 1
@@ -11,7 +9,7 @@ cd "$(dirname "$0")" || exit 1
 LOG=bench_comm_proto_ext.log
 ROOT=../../../..
 
-gcc -O2 -Wall -Wextra -std=c11 \
+gcc -DDRV_COMM_USED -DLIB_HAMMING_USED -DLIB_CRC_USED -DLIB_CRC_TABLES_USED -O2 -Wall -Wextra -std=c11 \
     -I . \
     -I .. \
     -I "$ROOT/lib/lib_hamming" \

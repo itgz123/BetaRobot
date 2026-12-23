@@ -6,7 +6,6 @@
  */
 
 #include "lib_chassis_mecanum_x.h"
-#include "app_cfg.h"
 
 #ifdef LIB_CHASSIS_MECANUM_X_USED
 

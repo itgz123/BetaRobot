@@ -5,8 +5,6 @@
 
 #include "drv_buzzer_simple.h"
 
-#include "app_cfg.h"
-
 #ifdef DRV_BUZZER_USED
 
 #include "bsp_dwt.h"

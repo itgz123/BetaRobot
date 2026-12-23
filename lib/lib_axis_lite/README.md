@@ -107,7 +107,7 @@ z[k+1] = z[k] + T·eθ        仅 LQI，LQR 不含积分状态和 Ki 项
 
 ## 当前 App 的 VOFA 通道
 
-`app/app_vofa_cfg.h` 中 `VOFA_GIMBAL_AXIS` 选 1 上 Pitch（默认）、2 Yaw、0 关闭轴录波。每次只录一轴。
+云台应用在 `app/app_vofa_cfg.h` 中将 `VOFA_MODE` 设为 `VOFA_MODE_PITCH`（默认，上 Pitch）或 `VOFA_MODE_YAW`，每次只录一轴。IMU 和 SHOOT 模式关闭轴录波。
 库只配置 `vofa_enable` 和 `vofa_base_ch`（0 按 1 处理）。下表按 App 的 `GIMBAL_VOFA_BASE_CH = 1` 编号，库写 15 路，App 追加 8 路。
 导出 CSV 时保留 **CH0～23 全部 24 列**，不兼容旧列序。JustFloat 每帧含帧尾共 100 字节，500 Hz、8N1 占 500000 bit/s。
 

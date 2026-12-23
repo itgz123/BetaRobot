@@ -8,7 +8,6 @@
  * 音高：数组里 J(1)~J(6) 就是上面的简谱数字，换调只改 SONG_BASE。
  */
 #include "twinkle_star.h"
-#include "app_cfg.h"
 #include "drv_buzzer_note.h"
 
 #ifdef LIB_MUSIC_USED

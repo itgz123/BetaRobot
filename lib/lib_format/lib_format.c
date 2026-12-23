@@ -22,14 +22,8 @@
 #include "lib_format.h"
 #include "lib_math_int64.h"
 
-/* 配置入口（同 lib_math_trig_lut 的惯例）：
- *   固件编译——include app_cfg.h（lib 层可包含的唯一 app 文件）取 LIB_FORMAT_USED；
- *   PC 独立检验（tools/test_format.c）——定义 LIB_FORMAT_STANDALONE 跳过 app_cfg.h
- *   （PC 端不引入工程配置）。 */
 #ifdef LIB_FORMAT_STANDALONE
-#define LIB_FORMAT_USED /* PC 独立检验：不引入 app_cfg.h，直接启用 */
-#else
-#include "app_cfg.h"
+#define LIB_FORMAT_USED /* PC 独立检验：不引入 CMake，直接启用 */
 #endif
 
 #ifdef LIB_FORMAT_USED

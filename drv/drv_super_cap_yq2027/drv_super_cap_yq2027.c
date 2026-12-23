@@ -8,7 +8,6 @@
  *       - 错误：只做流程分流与计数，日志/总线上报归 bsp 层
  */
 
-#include "app_cfg.h"
 #include "drv_super_cap_yq2027.h"
 
 #ifdef DRV_SUPER_CAP_YQ2027_USED

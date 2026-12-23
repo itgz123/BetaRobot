@@ -12,7 +12,6 @@
  */
 
 #include "drv_dbus.h"
-#include "app_cfg.h"
 
 #ifdef DRV_DBUS_USED
 

@@ -15,7 +15,7 @@
  */
 
 #include "lib_crc.h"
-#include "app_cfg.h"
+#include <stddef.h>
 
 #ifdef LIB_CRC_USED
 

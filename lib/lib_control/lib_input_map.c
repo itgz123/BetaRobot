@@ -1,9 +1,6 @@
 #include "lib_input_map.h"
 #include "lib_math_scalar.h"
 
-#ifndef LIB_INPUT_MAP_STANDALONE
-#include "app_cfg.h"
-#endif
 #ifdef LIB_INPUT_MAP_USED
 
 bool LibInputMapInit(LibInputMapInstance_s *inst, const LibInputMapRule_s *rules, size_t count, size_t input_count, size_t action_count)

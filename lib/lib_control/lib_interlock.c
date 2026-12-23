@@ -1,8 +1,5 @@
 #include "lib_interlock.h"
 
-#ifndef LIB_INTERLOCK_STANDALONE
-#include "app_cfg.h"
-#endif
 #ifdef LIB_INTERLOCK_USED
 
 bool LibInterlockInit(LibInterlockInstance_s *inst, const LibInterlockRule_s *rules, size_t count)

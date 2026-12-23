@@ -2,9 +2,6 @@
 #include "lib_math_scalar.h"
 #include <stddef.h>
 
-#ifndef LIB_CONSTRAINT_STANDALONE
-#include "app_cfg.h"
-#endif
 #ifdef LIB_CONSTRAINT_USED
 
 bool LibConstraintBegin(LibConstraintRange_s *range, float minimum, float maximum)

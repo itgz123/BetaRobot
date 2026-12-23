@@ -20,7 +20,7 @@
 #define COMM_PROTO_H
 
 #include <stdint.h>
-#include "app_cfg.h"
+#include <stddef.h>
 /* 依赖单向：drv_comm.h → comm_proto.h；本头自包含，勿 include comm_media.h / drv_comm.h（防环） */
 
 /* 协议类型枚举（COMM_DEF / 后端注册表用）
@@ -81,7 +81,7 @@ void ProtoReset(CommProto *self);
  *             协议后端注册表
  *============================================*/
 
-/* 注册表容量（内置 RAW/CUSTOM/EXT 已占 3 项；可在 app_cfg.h 覆盖加大） */
+/* 注册表容量（内置 RAW/CUSTOM/EXT 已占 3 项；可在 CMake 覆盖加大） */
 #ifndef COMM_PROTO_BACKEND_MAX
 #define COMM_PROTO_BACKEND_MAX 8
 #endif

@@ -1,8 +1,5 @@
 #include "lib_behavior.h"
 
-#ifndef LIB_BEHAVIOR_STANDALONE
-#include "app_cfg.h"
-#endif
 #ifdef LIB_BEHAVIOR_USED
 
 bool LibBehaviorInit(LibBehaviorInstance_s *inst, const LibBehaviorNode_s *nodes, size_t count, void *ctx)

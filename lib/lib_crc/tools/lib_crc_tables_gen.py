@@ -142,7 +142,6 @@ def build():
     lines_c.append("")
     lines_c.append('#include "lib_crc.h"')
     lines_c.append('#include "lib_crc_tables.h"')
-    lines_c.append('#include "app_cfg.h"')
     lines_c.append("")
     # 表体与描述符块是生成器排的定宽行（表每行 8 个数、描述符按 = 对齐），
     # clang-format 会按 120 列重排，导致每次重新生成都与之冲突；整段关掉格式化。

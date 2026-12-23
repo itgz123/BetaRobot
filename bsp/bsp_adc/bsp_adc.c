@@ -5,7 +5,6 @@
 
 #include "main.h" // 确保 HAL 宏已定义
 #include "bsp_adc.h"
-#include "app_cfg.h"
 
 #ifdef BSP_ADC_USED
 
@@ -151,7 +150,7 @@ uint16_t ADCGetValue(ADCInstance *instance)
     }
 
     // 读取转换值
-    uint16_t value = HAL_ADC_GetValue(hadc);
+    uint16_t value = (uint16_t)HAL_ADC_GetValue(hadc);
 
     // 停止ADC
     HAL_ADC_Stop(hadc);

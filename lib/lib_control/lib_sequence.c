@@ -1,8 +1,5 @@
 #include "lib_sequence.h"
 
-#ifndef LIB_SEQUENCE_STANDALONE
-#include "app_cfg.h"
-#endif
 #ifdef LIB_SEQUENCE_USED
 
 bool LibSequenceInit(LibSequenceInstance_s *inst, const LibSequenceStep_s *steps, size_t count, void *ctx)

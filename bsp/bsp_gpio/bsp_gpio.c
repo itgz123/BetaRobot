@@ -6,7 +6,6 @@
  */
 
 #include "bsp_gpio.h"
-#include "app_cfg.h"
 
 #ifdef BSP_GPIO_USED
 

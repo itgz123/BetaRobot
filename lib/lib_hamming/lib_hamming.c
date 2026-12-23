@@ -18,10 +18,6 @@
 
 #include "lib_hamming.h"
 
-#ifndef LIB_HAMMING_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #ifdef LIB_HAMMING_USED
 
 #include <string.h>

@@ -1,10 +1,10 @@
 # JSF AV C++ 偏离登记（MyCMakeLists.md）
 
 本文件登记**本工程的编译配置与 JSF AV C++ 标准不一致的地方**，以及每条的理由和实测依据。
-改根目录 `CMakeLists.txt` 的 JSF 段落时，请同步本文件。
+修改 `cmake/jsf-av.cmake` 时，请同步本文件。
 
 - **标准版本**：*Joint Strike Fighter Air Vehicle C++ Coding Standards*，2RDU00001 Rev C（2005-12），约 220 条。
-- **落点**：`CMakeLists.txt` 的「JSF AV C++ 严格编译配置」段 + `cmake/no-ssp-libs.specs` + `cmake/check_no_heap.cmake` + `bsp/bsp_stack_guard/`。
+- **落点**：`cmake/jsf-av.cmake` 的 `betarobot_jsf_av()` + `cmake/no-ssp-libs.specs` + `cmake/check_no_heap.cmake` + `bsp/bsp_stack_guard/`。
 - **量化依据**：`scripts/jsf-av/audit_jsf_warnings.py`（用 `compile_commands.json` 重放编译、统计告警），本文所有数字都由它实测。
 
 > **偏离类型**：`放宽` = 比标准松；`收紧` = 比标准严；`不适用` = 标准有该条但本工程无对应面；`勘误` = 标准条号/内容需要更正。
@@ -44,9 +44,9 @@
 1. 这些代码由 CubeMX 生成或来自上游，**改了就无法再重新生成 / 无法跟上游升级**——JSF 本身也把"不修改第三方"当默认前提。
 2. 实测这批文件在 `-Wextra -Wconversion` 下会产生 **43 条就地修不掉的告警**（`-Wunused-parameter` 21 / `-Wconversion` 12 / `-Wsign-conversion` 10，集中在 `cmsis_os.c`、`stm32f4xx_hal_flash_ex.c`、`usbd_cdc_if.c`、`freertos.c`）。加 `-Werror` 会被它们直接挡死构建。
    （`cubemx` 命令本身不带严格开关，复测要把它们显式加上：
-   `python3 scripts/jsf-av/audit_jsf_warnings.py --scope cubemx --flags="-Wno-error -Wextra -Wconversion"`）
+   `python3 BetaRobot/scripts/jsf-av/audit_jsf_warnings.py --scope cubemx --flags="-Wno-error -Wextra -Wconversion"`）
 
-**实现**：本工程第三方与一方代码在**同一个 target** 里，靠 `set_source_files_properties(... COMPILE_OPTIONS ...)` 做源文件级施加（见 `CMakeLists.txt` 的 `jsf_av_first_party_sources`）。
+**实现**：本工程第三方与一方代码在**同一个 target** 里，靠 `set_property(SOURCE ... APPEND PROPERTY COMPILE_OPTIONS ...)` 做源文件级施加（见 `cmake/jsf-av.cmake` 和 `BETAROBOT_FIRST_PARTY`）。
 
 **实现补丁（第三方头文件豁免，2026-10-12）**：只豁免第三方的**编译单元**不够——第三方的**头文件**会被一方 `.c` 拉进来，照样吃 `-Wconversion` / `-Wsign-conversion`，而且改不了（CubeMX 重新生成会覆盖）。所以在已有 `target_include_directories(${app_name} PRIVATE ... ${HAL_INCLUDE_PATHS} ...)` 之外，再加一条 `target_include_directories(${app_name} SYSTEM PRIVATE ${HAL_INCLUDE_PATHS})`，让这批 include 目录以 `-isystem`（系统头）身份进编译，GCC 不从中报诊断。
 
@@ -94,10 +94,10 @@
 
 **修复前的危害（留档）**：日志走 USART 发送、而发送函数失败时会打日志。`BSPLogV` 开头有 `s_log_uart.handle == NULL` 的早退闸，所以常规路径不会自己咬自己；但若选了一个**没配 TX DMA 的 `LOG_UART`**，`USARTTransmit` 里那条 "TX DMA not available" 的错误日志会立刻再进 `BSPLogV` → 再进 `USARTTransmit`，把"配错 UART"的后果从"一条清晰报错"变成"错误路径里栈溢出"。同理 `BSPLogV` 每帧调 `USARTRecoverTxIfStuck`、而它在真复位时要打 WARNING，也是一条 2 层自环。
 
-**配置相关性（与 D7 同理）**：环是跟着 `app_cfg.h` 走的。gimbal 的板子是 `DJI_C`、该分支下 `LOG_UART` 被注释掉，日志整段 `#if` 掉，所以 **gimbal 没有日志环**；chassis/example 开了日志、没开裁判系统，所以反过来。
+**配置相关性（与 D7 同理）**：环取决于应用所选模块和编译定义。gimbal 的板子是 `DJI_C`、该分支下 `LOG_UART` 被注释掉，日志整段 `#if` 掉，所以 **gimbal 没有日志环**；chassis/example 开了日志、没开裁判系统，所以反过来。
 
 **工具自身的两个坑（都会报错而不是给错答案）**：
-- `build/compile_commands.json` 是 CMake 配置期产物。改了 `user_cfg.h` 的 `APP_NAME` 却忘了重跑 `cmake --preset default`，就会拿**上一个 app 的图**当结论——脚本比对 db 里的 `-I.../app/<name>/` 与 `user_cfg.h`，不一致直接报错。
+- 在应用根目录运行 `cmake --preset default`，确认审计使用该应用的 `build/compile_commands.json`。
 - `startup_*.s` 是汇编，`-fcallgraph-info` 不适用，单独归类为"汇编跳过"，不计入失败。
 
 **为什么不用现成工具（2026-10-12 在本机实测，不是查文档抄的）**：结论是**没有一个现成工具能替掉这个脚本**，差别在两点：①能不能看见**跨 TU** 的环，②判的是"任意递归"（AV Rule 119 语义）还是只判"无界递归"。
@@ -127,8 +127,8 @@
 **复测**：
 ```bash
 cmake --preset default && cmake --build --preset Debug
-python3 scripts/jsf-av/check_recursion.py --scope first-party   # exit 1 = 有环
-python3 scripts/jsf-av/check_recursion.py --scope cubemx        # 第三方（顺手看：0 环）
+python3 BetaRobot/scripts/jsf-av/check_recursion.py --scope first-party   # exit 1 = 有环
+python3 BetaRobot/scripts/jsf-av/check_recursion.py --scope cubemx        # 第三方（顺手看：0 环）
 ```
 
 ---
@@ -209,9 +209,9 @@ python3 scripts/jsf-av/check_recursion.py --scope cubemx        # 第三方（�
 | | |
 |---|---|
 | 目标 | AV Rule 218 的"由项目策略定"落成最严一档：一方代码零告警 |
-| 现状 | `JSF_AV_WERROR` 默认 `ON`，**全部 3 个 app × Debug / Release 两档 = 0 error、0 warning**（2026-10-12） |
+| 现状 | 旧构建配置启用 `-Werror`，**全部 3 个 app × Debug / Release 两档 = 0 error、0 warning**（2026-10-12） |
 
-> **"零告警"是配置相关的**：`-Werror` 只检查**当前 `APP_NAME` 那一套**实际参与编译的一方文件（各 app 的 `app_cfg.h` 决定了启用哪些模块）。所以验收必须逐 app 切 `APP_NAME` 跑，不能凭一个 app 通过就下全仓结论。
+> 告警取决于应用、板型、模块和构建配置，应在每个应用目录分别验收。
 
 **逐 app 验收结果**（2026-10-12，`cmake --preset default` + `cmake --build --preset <cfg> -- -k 0`）：
 
@@ -238,9 +238,9 @@ python3 scripts/jsf-av/check_recursion.py --scope cubemx        # 第三方（�
 
 **复测方式**（改了 JSF 段落或清了新告警之后）：
 - 构建验收 → `cmake --build --preset Debug`（`-Werror` 默认开，能过即零告警）。
-- 单独量化 → `python3 scripts/jsf-av/audit_jsf_warnings.py --scope first-party --flags=-Wno-error`
+- 单独量化 → `python3 BetaRobot/scripts/jsf-av/audit_jsf_warnings.py --scope first-party --flags=-Wno-error`
   （`--flags` 是**叠加**在 `compile_commands.json` 已有选项上的，`-Wno-error` 用来把 `-Werror` 抵消掉、把告警还原成告警）。
-- 要临时放宽 → `cmake --preset default -DJSF_AV_WERROR=OFF`（只降级为"照常告警"，其余严格度不受影响）。
+- 要临时放宽：在应用中显式列出规则，省略 `WERROR`。
 
 ---
 
@@ -266,26 +266,26 @@ python3 scripts/jsf-av/check_recursion.py --scope cubemx        # 第三方（�
 
 ---
 
-## 附：开关速查
+## 附：当前 CMake 接口
 
-| CMake 选项 | 默认 | 作用 |
-|---|---|---|
-| `JSF_AV_WERROR` | `ON` | 一方代码告警当错误。当前 3 个 app 全绿，见 D7 |
-| `JSF_AV_STACK_PROTECTOR` | `ON` | `-fstack-protector-strong` + `bsp/bsp_stack_guard/` + `cmake/no-ssp-libs.specs` |
-| `JSF_AV_STACK_USAGE` | `ON` | `-fstack-usage`，为每个编译单元生成 `.su` 栈用量 |
-| `JSF_AV_NO_HEAP` | `ON` | 链接后 nm 断言固件不引用堆（AV Rule 206） |
+应用在 `betarobot_firmware()` 之后调用 `betarobot_jsf_av(${PROJECT_NAME} ALL)`，或只选需要的规则；不调用则不施加此策略。上文的历史审计结果不是对新应用的合规保证。
+
+| 规则 | 作用 |
+|---|---|
+| `WARNINGS` | 仅对应用、框架及板级映射增加严格告警，不包含 CubeMX 和 Third_Party 源码 |
+| `WERROR` | 一方代码告警当错误，可与 `WARNINGS` 分开启用 |
+| `STACK_PROTECTOR` | 栈保护、运行期和链接 specs 一起启用 |
+| `STACK_USAGE` | 生成 `.su` 栈用量文件 |
+| `NO_HEAP` | 用 nm 检查堆符号，仅告警 |
+| `NO_EXCEPTIONS` / `NO_RTTI` | 只对 C++ 编译单元关闭异常 / RTTI |
+
+```cmake
+betarobot_jsf_av(${PROJECT_NAME} WARNINGS STACK_USAGE NO_HEAP)
+```
 
 ```bash
-cmake --preset default                      # 配置（app 自动发现）
-cmake --build --preset Debug                # 构建
-cmake --preset default -DJSF_AV_WERROR=OFF  # 临时关掉 -Werror
-
-# 逐 app 验收（必须全跑，见 D7 的"零告警是配置相关的"）
-for app in half_rudder_gimbal half_rudder_chassis example; do
-    sed -i "s/^#define APP_NAME .*/#define APP_NAME $app /" user_cfg.h
-    cmake --preset default
-    for cfg in Debug Release; do
-        cmake --build --preset $cfg -- -k 0   # -k 0：不早停，一次看全所有告警
-    done
-done
+cmake --preset default
+cmake --build --preset Debug
+cmake --build --preset Release
+python3 BetaRobot/scripts/jsf-av/check_recursion.py
 ```

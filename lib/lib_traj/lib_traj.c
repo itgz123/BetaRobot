@@ -14,10 +14,6 @@
 
 #include "lib_traj.h"
 
-#ifndef LIB_TRAJ_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #ifdef LIB_TRAJ_USED
 
 #include <math.h>

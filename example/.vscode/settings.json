@@ -1,0 +1,15 @@
+{
+  "files.encoding": "utf8",
+  "files.eol": "\n",
+  "cmake.useCMakePresets": "always",
+  "files.associations": {
+    "*.h": "c",
+    "*.c": "c",
+    "*.hpp": "cpp",
+    "*.cpp": "cpp",
+    "*.cxx": "cpp",
+    "*.cc": "cpp"
+  },
+  "C_Cpp.autoAddFileAssociations": false,
+  "cortex-debug.variableUseNaturalFormat": true // 防止 C/C++ 插件自动修改文件关联
+}

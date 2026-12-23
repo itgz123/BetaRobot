@@ -6,7 +6,6 @@
  */
 
 #include "lib_axis_pid_lite.h"
-#include "app_cfg.h"
 
 #if defined(LIB_AXIS_PID_LITE_USED) && defined(LIB_PID_USED)
 

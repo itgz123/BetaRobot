@@ -5,7 +5,6 @@
  */
 
 #include "drv_ist8310.h"
-#include "app_cfg.h"
 
 #ifdef DRV_IST8310_USED
 

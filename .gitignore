@@ -1,13 +1,5 @@
 build/
 CLAUDE.md
-user_cfg.h
 drv/drv_vofa/vofa_user.py
 __pycache__/
 betawave_user.py
-
-# VitePress 文档站点
-# package-lock.json 需要入库：CI 用 npm ci 构建，且 setup-node 靠它定位缓存
-docs/node_modules/
-docs/.vitepress/dist/
-docs/.vitepress/cache/
-*.vitepress/temp/

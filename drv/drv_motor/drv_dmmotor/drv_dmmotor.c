@@ -10,7 +10,6 @@
  */
 
 #include "drv_dmmotor.h"
-#include "app_cfg.h"
 
 #ifdef DRV_DMMOTOR_USED
 

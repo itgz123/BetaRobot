@@ -26,10 +26,6 @@
 #include "lib_kf_core.h" /* 与 lib_ekf / lib_eskf 共用的 KF 代数内核 */
 #include "lib_math.h"
 
-#ifndef LIB_LKF_STANDALONE
-#include "app_cfg.h"
-#endif
-
 #ifdef LIB_LKF_USED
 
 /*============================ 私有函数声明 ============================*/

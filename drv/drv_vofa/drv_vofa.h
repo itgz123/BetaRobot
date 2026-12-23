@@ -11,9 +11,10 @@
 #define __DRV_VOFA_H
 
 #include <stdint.h>
-#include "app_cfg.h"
 
-/*------------- 配置宏（可被 app_cfg.h 覆盖）--------------*/
+#ifdef VOFA_CONFIG_HEADER
+#include VOFA_CONFIG_HEADER
+#endif
 
 // 用户通道数量（不含时间戳，编译时固定）
 #ifndef VOFA_CHANNELS

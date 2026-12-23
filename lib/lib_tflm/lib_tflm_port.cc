@@ -20,8 +20,6 @@
  *          未初始化时 DWT_GetTimeUs 读到的计数器恒 0，只影响耗时统计。
  */
 
-#include "app_cfg.h"
-
 #ifdef LIB_TFLM_USED
 
 #include "bsp_dwt.h" /* DWT_GetTimeUs */

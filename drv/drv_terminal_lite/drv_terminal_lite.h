@@ -19,7 +19,7 @@
  *       tlset <token> <value> 写：exec(type=CMD_SET, value=<float>, &pval)
  *       token 需在 TerminalLiteInit 时注册的命令表里；value 为 float。
  *
- * @note 启用方式（仿 vofa/log）：在 app_cfg.h 定义
+ * @note 启用方式（仿 vofa/log）：在 CMake 定义
  *       #define DRV_TERMINAL_LITE_USED
  *       #define TERMINAL_LITE_UART UART_10    // 该串口需已配 RX/TX DMA
  *       未启用时本模块所有接口为空实现。
@@ -30,10 +30,9 @@
 
 #include <stdint.h>
 #include <stddef.h>
-#include "app_cfg.h"
 
 /*============================================
- *              配置（可在 app_cfg.h 预定义覆盖）
+ *              配置（可在 CMake 预定义覆盖）
  *============================================*/
 
 #ifndef TERMINAL_LITE_MAX_LINE
