@@ -36,7 +36,7 @@
 | | |
 |---|---|
 | 标准 | JSF 通篇假设**所有**代码都受同样约束，没有"第三方豁免"条款 |
-| 本工程 | 严格告警与 `-Werror` **只加在** app / lib / bsp / drv / drvlib + hal 模块；`cubemx/` 下的 **HAL / CMSIS / FreeRTOS / STM32 USB Device Library** 与 **TFLM / CMSIS-NN / flatbuffers** 不加任何额外告警 |
+| 本工程 | 严格告警与 `-Werror` **只加在** app / lib / bsp / drv + hal 模块；`cubemx/` 下的 **HAL / CMSIS / FreeRTOS / STM32 USB Device Library** 与 **TFLM / CMSIS-NN / flatbuffers** 不加任何额外告警 |
 | 类型 | 放宽（等价于 MISRA / DO-178 里的 third-party deviation） |
 
 **理由**

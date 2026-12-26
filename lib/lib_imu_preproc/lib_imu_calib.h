@@ -2,18 +2,8 @@
  * @file lib_imu_calib.h
  * @brief 三轴 IMU 的标定结构体与修正：传感器系内的零偏 / 非正交 / 尺度 / 温漂
  *
- * ═══════════════════ 为什么在 lib 而不是 drvlib ═══════════════════
- * 标定是**数值属性**，不是通信属性：只有 float 进 float 出，不碰寄存器、不碰
- * 时间戳、不做量纲换算。按 `docs/project_docs/项目架构.md` 的分层，
- *   lib    = 与硬件无关的独立计算库
- *   drvlib = 把 drv 和 lib 联合起来、图"用起来方便"
- * 它天然属于 lib。放在这里还有一个硬理由：**依赖方向**。预处理（lib_imu_preproc）、
- * 以后的 ESKF、PC 端回放都要用这套修正；它原先放在 drvlib_bmi088_calib.h 里
- * （那个头 `#include "drv_bmi088.h"`），由 lib 反向依赖会变成 lib → drvlib → drv 的倒挂。
- *
- * 原来的 drvlib/drvlib_bmi088_calib（BMI088_AxisCalib_s / BMI088_Calib_s 与
- * 修正函数）已删除，本文件是这份标定模型**唯一**的定义处：drvlib_bmi088_kalman_eskf
- * 与 lib_imu_preproc 用的都是 LibImuCalib_*，不再有"两处同构结构体"需要同步。
+ * 标定仅处理物理量，不依赖传感器驱动。lib_imu_eskf 和 PC 回放均通过
+ * lib_imu_preproc 使用本文件的标定模型。
  *
  * ═══════════════════ 标定模型 ═══════════════════
  *   m = M·(S⊙t) + b   ⇒   t = S⁻¹ ⊙ (M⁻¹·(m - b))

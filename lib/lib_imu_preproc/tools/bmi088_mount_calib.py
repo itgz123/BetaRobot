@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """BMI088 安装角辨识（不含 yaw）：静态 VOFA CSV → robot_def.h 的安装矩阵
 
-输入是 drvlib_bmi088_kalman_eskf 在 `vofa_enable = 1` 时写出的
-CSV（通道布局见 bmi088_calib.py；本脚本只用块内 CH4-6 gyro、CH7-9 acc、CH10 dt，
-均为**传感器系**已标定量）。固件里 app 控制 VOFA 常发，ESKF 标定块由
-`APP_IMU_VOFA_ENABLE = 1` 写到 `APP_IMU_VOFA_BASE_CH`；app 只需要使能。
-脚本默认 base=26（CH26~CH44），旧的 25 通道数据用 `--base 1`。
+输入是应用将 lib_imu_eskf 标定数据写入 VOFA 后记录的 CSV（布局见 bmi088_calib.py）。
+本脚本只用块内 CH4-6 gyro、CH7-9 acc（传感器系已标定量）、CH10 dt。
+云台使用 --base 1；底盘按 APP_IMU_VOFA_BASE_CH 指定 --base，默认 26。
 
 原理：
     静止时加速度计测的是比力，方向就是"上"（BMI088 手册 §8.3：朝上的轴读 +1g），
@@ -74,7 +72,7 @@ def load(path):
     if dropped:
         print(f"（丢弃损坏行 {dropped}）")
     if d.shape[1] <= CH_ACC[1]:
-        sys.exit(f"CSV 只有 {d.shape[1]} 列，至少需要 CH9（acc z）。确认 vofa_enable 已打开。")
+        sys.exit(f"CSV 只有 {d.shape[1]} 列，至少需要 CH9（acc z）。确认应用已启用 IMU 标定输出。")
     return d
 
 
@@ -123,7 +121,7 @@ def wrap_deg(x):
 
 def main():
     ap = argparse.ArgumentParser(description="BMI088 安装角辨识（重力约束，yaw 不可观测）")
-    ap.add_argument("csv", help="VOFA 录的 CSV（vofa_enable=1 的 IMU 标定布局）")
+    ap.add_argument("csv", help="VOFA 录的 CSV（IMU 标定布局）")
     ap.add_argument("--skip", type=float, default=2.0, help="丢掉开头多少秒（上电自热），默认 2")
     ap.add_argument("--tail", type=float, default=None, help="只用最后多少秒，默认全段")
     ap.add_argument("--gyro-thresh", type=float, default=0.05, help="判静止的角速度阈值 (rad/s)，默认 0.05")

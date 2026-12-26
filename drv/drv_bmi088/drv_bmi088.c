@@ -707,7 +707,7 @@ static void BMI088_InterpRaw(const uint8_t *raw_old, const uint8_t *raw_new, uin
 
 /**
  * @brief 加速度计原始数据 → 物理单位 (m/s²)
- * @note 只做数据手册灵敏度换算，**不补偿零偏**（标定归 drvlib_bmi088_kalman_eskf）
+ * @note 只做数据手册灵敏度换算，**不补偿零偏**（标定归 lib_imu_preproc）
  * @note 使用 BMI088_AxisRaw_u 联合体直接访问 int16 轴数据
  */
 static void BMI088_RawToAcc(const uint8_t *raw, float *out, BMI088_AccRange_e range)
@@ -722,7 +722,7 @@ static void BMI088_RawToAcc(const uint8_t *raw, float *out, BMI088_AccRange_e ra
 
 /**
  * @brief 陀螺仪原始数据 → 物理单位 (rad/s)
- * @note 只做数据手册灵敏度换算，**不补偿零偏**（标定归 drvlib_bmi088_kalman_eskf）
+ * @note 只做数据手册灵敏度换算，**不补偿零偏**（标定归 lib_imu_preproc）
  * @note 使用 BMI088_AxisRaw_u 联合体直接访问 int16 轴数据
  */
 static void BMI088_RawToGyro(const uint8_t *raw, float *out, BMI088_GyroRange_e range)

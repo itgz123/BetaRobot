@@ -147,9 +147,8 @@ app 适配层**：
 - 调 `LibChassisEskfUpdate/GetData`；
 - 把 4 个称重实测的 `fn_static` 透传给本 lib；`fn_dynamic = fn_static × conf`
   由本 lib 直接输出，appdrvlib 不再计算法向力模型；
-- appdrvlib 现在内部封装 BMI088→lib_imu_preproc→IMU 姿态 ESKF，并向本 lib 提供
-  预处理后的 IMU；app_chassis 不再直接触碰 IMU。未来通用 6 轴姿态 lib 完成后，
-  替换的是 appdrvlib 内部独立观测实现，本 lib 的 6+n 核心和 app_chassis 接口不变。
+- 适配层从 `drv_bmi088` 取样，交给并列的 `lib_imu_eskf` 做预处理和独立姿态估计，
+  再把同一帧的预处理结果和姿态初值提供给 `lib_chassis_eskf`。两库互不依赖。
 - 适配层的 `fwd_est_*` 是有效轮正解；`fwd_valid` 仍是 app 传入的控制正解 flag，
   为了 VOFA 方案 B 兼容。
 

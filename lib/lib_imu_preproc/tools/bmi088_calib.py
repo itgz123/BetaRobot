@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
 """BMI088 标定脚本：解析 VOFA+ CSV → 陀螺零偏/温漂 → 打印可粘贴的 C 代码
 
-配合 drvlib_bmi088_kalman_eskf 的 `vofa_enable = 1` 使用：模块每帧把传感器系
-陀螺/加速度、温度、本帧生效零偏写进 VOFA 通道并自己发帧，VOFA+ 存成 CSV 就是
-本脚本的输入。
-
-固件里 app 的控制 VOFA 常发（CH1~CH25），ESKF 的标定块由 `APP_IMU_VOFA_ENABLE`
-控制写到 `APP_IMU_VOFA_BASE_CH` 开始的位置（默认 base=26：CH26~CH44）。
-app 只需要把 `APP_IMU_VOFA_ENABLE` 置 1。脚本默认按 base=26 解析；
-旧的 25 通道标定数据用 `--base 1`。
+应用将 lib_imu_eskf 的输出写入 VOFA 标定块，VOFA+ 保存的 CSV 是本脚本的输入。
+云台选择 VOFA_MODE_IMU，使用 --base 1；底盘开启 APP_IMU_VOFA_ENABLE，按
+APP_IMU_VOFA_BASE_CH 指定 --base。默认值 26 兼容原底盘记录。
 
 以下 CH 都是 ESKF 块内偏移；CSV 绝对通道 = base + 偏移 - 1：
     CH1-3  euler roll/pitch/yaw (rad)      CH11   yaw_rate (rad/s)
@@ -50,7 +45,7 @@ CH = {
     "quat": (16, 19),
 }
 MIN_COLS = 16  # 到 CH15 才有"生效零偏"列，残差法需要它
-BASE_CH = 26  # ESKF 块 CH1 对应的 CSV 通道号；新底盘帧 26，旧 25 通道数据 1
+BASE_CH = 26  # ESKF 块 CH1 对应的 CSV 通道号；云台 1，底盘按 APP_IMU_VOFA_BASE_CH
 FREQ_NOMINAL = 500.0  # 云台任务 2ms
 OUTLIER_SIGMA = 5.0  # 静止段筛选：|x - 中位| > 5σ_MAD 的点剔除（防手碰/台面被撞）
 
@@ -158,7 +153,7 @@ def up_vector(ac, sl):
 def source_problems(quat, dtm):
     """先判断 CSV 是不是 IMU 模块自己的 VOFA 标定布局（quat + dt）。
 
-    ESKF 模块在 vofa_enable=1 时 CH16-19 是单位四元数、CH10 是 dt(ms)；
+    应用启用 IMU 标定输出时 CH16-19 是单位四元数、CH10 是 dt(ms)；
     通道号错位/别的固件布局时这两条会对不上。先做这一步，避免继续算出荒唐的
     温度系数再报错。
     """
@@ -249,7 +244,7 @@ def main():
     ap.add_argument("--no-tempco", action="store_true", help="不拟合温度系数（只更新参考温度下的零偏）")
     ap.add_argument("--no-allan", action="store_true", help="跳过 Allan/噪声分析")
     ap.add_argument("--bin", type=float, default=10.0, help="分段均值表的档宽 (s)，默认 10")
-    ap.add_argument("--base", type=int, default=26, help="ESKF 块 CH1 对应的 CSV 通道号；新底盘帧 26，旧 25 通道数据 1")
+    ap.add_argument("--base", type=int, default=26, help="ESKF 块 CH1 对应的 CSV 通道号；云台 1，底盘按 APP_IMU_VOFA_BASE_CH")
     a = ap.parse_args()
 
     global BASE_CH
@@ -454,7 +449,7 @@ def main():
         print("\n⚠ 通道布局自检没通过 —— 拒绝输出标定值（粘进去就是错的）：")
         for x in probs:
             print(f"   - {x}")
-        print("   本脚本按 drvlib_bmi088_kalman_eskf.h 的 ESKF 块 CH1~CH19 解析；"
+        print("   本脚本按 应用输出的 ESKF 块 CH1~CH19 解析；"
               "旧固件/其它发送者的日志不能用于标定。\n"
               "   请把 APP_IMU_VOFA_ENABLE 置 1 后重录（app 控制帧常发；base 默认 26）。")
         sys.exit(2)

@@ -1,29 +1,13 @@
 /**
- * @file drvlib_bmi088_kalman_eskf.c
- * @brief BMI088 通信 + IMU 预处理 + 四元数 ESKF 姿态（实现）
- *
- * @note 设计说明、坐标约定、与旧欧拉角 LKF 的行为差异全在 drvlib_bmi088_kalman_eskf.h 的
- *       头注释里，本文件只记实现层面的取舍。
- * @note 计算链：drv_bmi088（通信）→ lib_imu_preproc（标定/安装/杆臂/质量指标）
- *       → lib_eskf（四元数误差状态 KF）→ 末尾转一次欧拉角仅作调试输出。
- *       全程不出现欧拉角参与计算。
+ * @file lib_imu_eskf.c
+ * @brief 六轴 IMU 预处理与四元数 ESKF 姿态估计
  */
 
-#include "drvlib_bmi088_kalman_eskf.h"
+#include "lib_imu_eskf.h"
 
-#if defined(DRVLIB_BMI088_KALMAN_ESKF_USED) && defined(DRV_BMI088_USED) && defined(LIB_IMU_PREPROC_USED) && defined(LIB_ESKF_USED)
+#ifdef LIB_IMU_ESKF_USED
 
-#include "bsp_log.h"
-#include "drv_vofa.h" /* VOFA_USED / VOFA_UART 未定义时全部是空实现 */
-
-#include <math.h> /* NAN / isfinite */
-
-/*============================ 日志实例 ============================*/
-
-#ifndef BMI088_KALMAN_ESKF_LOG_LIMIT
-#define BMI088_KALMAN_ESKF_LOG_LIMIT 10
-#endif // !BMI088_KALMAN_ESKF_LOG_LIMIT
-LOG_INSTANCE_DEF(g_bmi088_kalman_eskf_log, "drvlib_bmi088_kalman_eskf", BMI088_KALMAN_ESKF_LOG_LIMIT);
+#include <math.h>
 
 /*============================ 内部工具 ============================*/
 
@@ -35,7 +19,7 @@ static const vector3_t s_up_world = {0.0f, 0.0f, 1.0f};
  * @note 只用向量与四元数：最小旋转 = 绕 (m × ẑ) 转 angle(m, ẑ)。
  *       正装/倒装/任意安装都不需要分支处理（原欧拉角 KF 在 ±π 处需要搬量测）。
  */
-static void KalmanSeed(BMI088KalmanEskfInstance *inst, const float acc[LIB_IMU_AXIS_NUM])
+static void KalmanSeed(LibImuEskfInstance_s *inst, const float acc[LIB_IMU_AXIS_NUM])
 {
     const vector3_t acc_v = {acc[0], acc[1], acc[2]};
     const float n = Lib_Math_Vec3Length(acc_v);
@@ -86,7 +70,7 @@ static void KalmanSeed(BMI088KalmanEskfInstance *inst, const float acc[LIB_IMU_A
 static void KalmanPropagate(void *ctx, const float *u, float dt, float *F, float *Q)
 {
     (void)u;
-    BMI088KalmanEskfInstance *inst = (BMI088KalmanEskfInstance *)ctx;
+    LibImuEskfInstance_s *inst = (LibImuEskfInstance_s *)ctx;
 
     /* ω = gyro − b_g（机体系） */
     const vector3_t w = Lib_Math_Vec3Sub(inst->gyro_meas, inst->bg);
@@ -117,7 +101,7 @@ static void KalmanPropagate(void *ctx, const float *u, float dt, float *F, float
     }
     inst->quat = Lib_Math_QuatNormalize(Lib_Math_QuatMul(inst->quat, dq));
 
-    const uint8_t n = (uint8_t)BMI088_KALMAN_ESKF_N;
+    const uint8_t n = (uint8_t)LIB_IMU_ESKF_N;
 
     /* F = I₆ + [[−[ω]×, −I₃],[0₃, 0₃]]·dt */
     for (uint8_t i = 0; i < n; i++)
@@ -163,8 +147,8 @@ static void KalmanPropagate(void *ctx, const float *u, float dt, float *F, float
  */
 static void KalmanMeasure(void *ctx, const float *z, int m_now, float *y, float *H, float *R)
 {
-    BMI088KalmanEskfInstance *inst = (BMI088KalmanEskfInstance *)ctx;
-    const uint8_t n = (uint8_t)BMI088_KALMAN_ESKF_N;
+    LibImuEskfInstance_s *inst = (LibImuEskfInstance_s *)ctx;
+    const uint8_t n = (uint8_t)LIB_IMU_ESKF_N;
 
     /* h = R(q)ᵀ·ẑ = R(q⁻¹)·ẑ（q 是机体系→世界系） */
     const vector3_t h = Lib_Math_QuatRotateVector(Lib_Math_QuatConjugate(inst->quat), s_up_world);
@@ -208,7 +192,7 @@ static void KalmanMeasure(void *ctx, const float *z, int m_now, float *y, float 
  */
 static void KalmanInject(void *ctx, const float *delta)
 {
-    BMI088KalmanEskfInstance *inst = (BMI088KalmanEskfInstance *)ctx;
+    LibImuEskfInstance_s *inst = (LibImuEskfInstance_s *)ctx;
 
     const quaternion_t dq = {1.0f, delta[0] * 0.5f, delta[1] * 0.5f, delta[2] * 0.5f};
     inst->quat = Lib_Math_QuatNormalize(Lib_Math_QuatMul(inst->quat, Lib_Math_QuatNormalize(dq)));
@@ -218,63 +202,12 @@ static void KalmanInject(void *ctx, const float *delta)
     inst->bg.z += delta[5];
 }
 
-/*============================ VOFA 调试输出 ============================*/
-
-/* 通道表见 header：base+0..18 只写通道，不调用 VofaSend（app 统一发帧） */
-static void KalmanVofaOutput(const BMI088KalmanEskfInstance *inst)
-{
-    if (inst == NULL || inst->vofa_enable == 0u)
-    {
-        return;
-    }
-
-    const uint8_t b = inst->vofa_base_ch;
-    const BMI088KalmanEskf_Data_t *d = &inst->data;
-    VofaSetChannel((uint8_t)(b + 0u), d->euler.roll); /* 机体系(底盘/基座)姿态（调试） */
-    VofaSetChannel((uint8_t)(b + 1u), d->euler.pitch);
-    VofaSetChannel((uint8_t)(b + 2u), d->euler.yaw);
-    /* base+3..8 用**传感器系**的已标定量：PC 端标定脚本（bmi088_calib.py）的残差法
-     * 要求"零偏与角速度同系"，写成机体系会把零偏写错轴 */
-    VofaSetChannel((uint8_t)(b + 3u), d->gyro_sensor[0]);
-    VofaSetChannel((uint8_t)(b + 4u), d->gyro_sensor[1]);
-    VofaSetChannel((uint8_t)(b + 5u), d->gyro_sensor[2]);
-    VofaSetChannel((uint8_t)(b + 6u), d->acc_sensor[0]);
-    VofaSetChannel((uint8_t)(b + 7u), d->acc_sensor[1]);
-    VofaSetChannel((uint8_t)(b + 8u), d->acc_sensor[2]);
-    VofaSetChannel((uint8_t)(b + 9u), d->dt * 1000.0f);
-    VofaSetChannel((uint8_t)(b + 10u), d->yaw_rate);
-    VofaSetChannel((uint8_t)(b + 11u), d->temperature);
-    VofaSetChannel((uint8_t)(b + 12u), d->bias[0]);
-    VofaSetChannel((uint8_t)(b + 13u), d->bias[1]);
-    VofaSetChannel((uint8_t)(b + 14u), d->bias[2]);
-    VofaSetChannel((uint8_t)(b + 15u), d->quat.w);
-    VofaSetChannel((uint8_t)(b + 16u), d->quat.x);
-    VofaSetChannel((uint8_t)(b + 17u), d->quat.y);
-    VofaSetChannel((uint8_t)(b + 18u), d->quat.z);
-}
-
 /*============================ 公开接口实现 ============================*/
 
-int8_t BMI088KalmanEskfConfig(BMI088KalmanEskfInstance *inst, const BMI088KalmanEskf_Config_s *config)
+int8_t LibImuEskfInit(LibImuEskfInstance_s *inst, const LibImuEskfConfig_s *config)
 {
-    if (inst == NULL || config == NULL)
+    if (inst == NULL || inst->eskf == NULL || config == NULL)
     {
-        BSPLOG(&g_bmi088_kalman_eskf_log, LOG_LEVEL_ERROR, "Config: null instance");
-        return -1;
-    }
-
-    /* ---- 绑定外部 drv 实例（由 app Register + Config，本模块只读） ---- */
-    if (config->imu == NULL)
-    {
-        BSPLOG(&g_bmi088_kalman_eskf_log, LOG_LEVEL_ERROR, "Config: imu instance is NULL");
-        return -1;
-    }
-    inst->imu = config->imu;
-
-    /* ---- 预处理（标定 + 安装矩阵/杆臂 + 门限 + dt 上限） ---- */
-    if (LibImuPreprocInit(&inst->pre, &config->preproc) != LIB_IMU_PREPROC_OK)
-    {
-        BSPLOG(&g_bmi088_kalman_eskf_log, LOG_LEVEL_ERROR, "Config: preproc config failed (mount not orthogonal?)");
         return -1;
     }
 
@@ -283,20 +216,21 @@ int8_t BMI088KalmanEskfConfig(BMI088KalmanEskfInstance *inst, const BMI088Kalman
         (isfinite(config->p0_bg) == 0) || (config->q_att < 0.0f) || (config->q_bg < 0.0f) || (config->r_acc < 0.0f) || (config->p0_att < 0.0f) ||
         (config->p0_bg < 0.0f))
     {
-        BSPLOG(&g_bmi088_kalman_eskf_log, LOG_LEVEL_ERROR, "Config: illegal ESKF noise parameter");
         return -1;
     }
-    inst->q_att = (config->q_att > 0.0f) ? config->q_att : BMI088_KALMAN_ESKF_DEF_Q_ATT;
+    if (LibImuPreprocInit(&inst->pre, &config->preproc) != LIB_IMU_PREPROC_OK)
+    {
+        return -1;
+    }
+    inst->q_att = (config->q_att > 0.0f) ? config->q_att : LIB_IMU_ESKF_DEF_Q_ATT;
     inst->q_bg = config->q_bg; /* 0 是合法值：表示零偏残差不做随机游走 */
-    inst->r_acc = (config->r_acc > 0.0f) ? config->r_acc : BMI088_KALMAN_ESKF_DEF_R_ACC;
-    inst->p0_att = (config->p0_att > 0.0f) ? config->p0_att : BMI088_KALMAN_ESKF_DEF_P0_ATT;
-    inst->p0_bg = (config->p0_bg > 0.0f) ? config->p0_bg : BMI088_KALMAN_ESKF_DEF_P0_BG;
+    inst->r_acc = (config->r_acc > 0.0f) ? config->r_acc : LIB_IMU_ESKF_DEF_R_ACC;
+    inst->p0_att = (config->p0_att > 0.0f) ? config->p0_att : LIB_IMU_ESKF_DEF_P0_ATT;
+    inst->p0_bg = (config->p0_bg > 0.0f) ? config->p0_bg : LIB_IMU_ESKF_DEF_P0_BG;
     inst->bias_est_disable = (config->bias_est_disable != 0u) ? 1u : 0u;
-    inst->vofa_enable = (config->vofa_enable != 0u) ? 1u : 0u;
-    inst->vofa_base_ch = (config->vofa_base_ch != 0u) ? config->vofa_base_ch : 1u;
 
     /* ---- ESKF：误差态 [δθ, δb_g]，量测 = 归一化重力方向 ---- */
-    float P0[(BMI088_KALMAN_ESKF_N) * (BMI088_KALMAN_ESKF_N)] = {0};
+    float P0[(LIB_IMU_ESKF_N) * (LIB_IMU_ESKF_N)] = {0};
     P0[0] = inst->p0_att;
     P0[7] = inst->p0_att;
     P0[14] = inst->p0_att;
@@ -308,8 +242,8 @@ int8_t BMI088KalmanEskfConfig(BMI088KalmanEskfInstance *inst, const BMI088Kalman
     }
 
     const Eskf_Init_Config_s eskf_cfg = {
-        .n = (uint8_t)BMI088_KALMAN_ESKF_N,
-        .m = (uint8_t)BMI088_KALMAN_ESKF_M,
+        .n = (uint8_t)LIB_IMU_ESKF_N,
+        .m = (uint8_t)LIB_IMU_ESKF_M,
         .l = 0u,
         .opt = (uint8_t)ESKF_OPT_JOSEPH,
         .ctx = inst, /* 名义状态就在实例里，回调就地更新 */
@@ -323,7 +257,6 @@ int8_t BMI088KalmanEskfConfig(BMI088KalmanEskfInstance *inst, const BMI088Kalman
     };
     if (EskfInit(inst->eskf, &eskf_cfg) != ESKF_OK)
     {
-        BSPLOG(&g_bmi088_kalman_eskf_log, LOG_LEVEL_ERROR, "Config: eskf init failed");
         return -1;
     }
 
@@ -333,53 +266,47 @@ int8_t BMI088KalmanEskfConfig(BMI088KalmanEskfInstance *inst, const BMI088Kalman
     inst->gyro_meas = (vector3_t){0.0f, 0.0f, 0.0f};
     inst->meas_r = inst->r_acc;
     inst->last_gyro_ts = 0u;
-    inst->dt = 0.0f;
     inst->seeded = 0u;
     inst->acc_reject = 0u;
 
-    BMI088KalmanEskf_Data_t zero = {0};
+    LibImuEskfData_s zero = {0};
     zero.quat = Lib_Math_QuatIdentity();
     zero.temperature = NAN;
     inst->data = zero;
 
-    BSPLOG(&g_bmi088_kalman_eskf_log, LOG_LEVEL_INFO, "config: q_att=%d r_acc=%d p0_att=%d (x1e-6) bias_est=%u", (int)(inst->q_att * 1e6f),
-           (int)(inst->r_acc * 1e6f), (int)(inst->p0_att * 1e6f), (unsigned)inst->bias_est_disable);
     return 0;
 }
 
-void BMI088KalmanEskfUpdate(BMI088KalmanEskfInstance *inst)
+void LibImuEskfUpdate(LibImuEskfInstance_s *inst, const float gyro[LIB_IMU_AXIS_NUM], const float acc[LIB_IMU_AXIS_NUM], float temperature, uint64_t time_stamp_g)
 {
-    if (inst == NULL || inst->imu == NULL)
+    if (inst == NULL || inst->pre.inited == 0u || gyro == NULL || acc == NULL)
     {
         return;
     }
 
-    const BMI088_Data_t m = BMI088Read(inst->imu, BMI088_READ_LATEST);
-    const float t = BMI088GetTemperature(inst->imu);
-    inst->data.temperature = t;
+    inst->data.temperature = temperature;
 
     /* 启动瞬态：陀螺还没出数据，姿态保持上一次 */
-    if (m.time_stamp_g == 0u)
+    if (time_stamp_g == 0u)
     {
         inst->data.dt = 0.0f;
         inst->data.time_stamp_g = 0u;
-        KalmanVofaOutput(inst);
         return;
     }
 
     /* ---- dt：陀螺相邻两帧时间戳之差（与参与积分的样本严格同源）---- */
     float dt = 0.0f;
-    if (inst->last_gyro_ts != 0u && m.time_stamp_g > inst->last_gyro_ts)
+    if (inst->last_gyro_ts != 0u && time_stamp_g > inst->last_gyro_ts)
     {
-        dt = (float)(m.time_stamp_g - inst->last_gyro_ts) * 1e-6f;
+        dt = (float)(time_stamp_g - inst->last_gyro_ts) * 1e-6f;
     }
-    inst->last_gyro_ts = m.time_stamp_g;
+    inst->last_gyro_ts = time_stamp_g;
 
     /* ---- 预处理：标定 → 安装矩阵/杆臂 → 质量指标 ---- */
     const LibImuPreproc_Input_s pin = {
-        .gyro_raw = {m.gyro[0], m.gyro[1], m.gyro[2]},
-        .acc_raw = {m.acc[0], m.acc[1], m.acc[2]},
-        .temp = t,
+        .gyro_raw = {gyro[0], gyro[1], gyro[2]},
+        .acc_raw = {acc[0], acc[1], acc[2]},
+        .temp = temperature,
         .dt = dt,
         .valid = 1u,
     };
@@ -388,13 +315,10 @@ void BMI088KalmanEskfUpdate(BMI088KalmanEskfInstance *inst)
     {
         /* 数值非法：保持上一次的姿态，但本帧标记为不可用 */
         inst->data.dt = 0.0f;
-        inst->data.time_stamp_g = m.time_stamp_g;
+        inst->data.time_stamp_g = time_stamp_g;
         inst->data.valid = 0u;
-        KalmanVofaOutput(inst);
         return;
     }
-
-    inst->dt = pout.dt;
 
     /* 门控是"本帧"语义：取完立刻清零，app 必须每帧在 Update 之前重设 */
     const uint8_t gate = inst->acc_reject;
@@ -418,13 +342,13 @@ void BMI088KalmanEskfUpdate(BMI088KalmanEskfInstance *inst)
                 /* 归一化重力方向作量测；R 由预处理按 |acc|−g 的偏离连续放大 */
                 const vector3_t acc_v = {pout.acc[0], pout.acc[1], pout.acc[2]};
                 const float an = Lib_Math_Vec3Length(acc_v);
-                float z[BMI088_KALMAN_ESKF_M];
+                float z[LIB_IMU_ESKF_M];
                 z[0] = acc_v.x / an;
                 z[1] = acc_v.y / an;
                 z[2] = acc_v.z / an;
 
                 inst->meas_r = inst->r_acc * pout.r_inflate;
-                if (EskfUpdateM(inst->eskf, (uint8_t)BMI088_KALMAN_ESKF_M, z, NULL) == ESKF_OK)
+                if (EskfUpdateM(inst->eskf, (uint8_t)LIB_IMU_ESKF_M, z, NULL) == ESKF_OK)
                 {
                     (void)EskfInject(inst->eskf);
                 }
@@ -455,14 +379,12 @@ void BMI088KalmanEskfUpdate(BMI088KalmanEskfInstance *inst)
     inst->data.dt = pout.dt;
     inst->data.r_inflate = pout.r_inflate;
     inst->data.tilt_meas_ok = pout.tilt_meas_ok;
-    inst->data.time_stamp_g = m.time_stamp_g;
+    inst->data.time_stamp_g = time_stamp_g;
     inst->data.seeded = inst->seeded;
     inst->data.valid = (uint8_t)((inst->seeded != 0u) && (pout.valid != 0u));
-
-    KalmanVofaOutput(inst);
 }
 
-void BMI088KalmanEskfSetAccelGate(BMI088KalmanEskfInstance *inst, uint8_t reject)
+void LibImuEskfSetAccelGate(LibImuEskfInstance_s *inst, uint8_t reject)
 {
     if (inst == NULL)
     {
@@ -471,9 +393,9 @@ void BMI088KalmanEskfSetAccelGate(BMI088KalmanEskfInstance *inst, uint8_t reject
     inst->acc_reject = (reject != 0u) ? 1u : 0u;
 }
 
-BMI088KalmanEskf_Data_t BMI088KalmanEskfGetData(const BMI088KalmanEskfInstance *inst)
+LibImuEskfData_s LibImuEskfGetData(const LibImuEskfInstance_s *inst)
 {
-    BMI088KalmanEskf_Data_t d = {0};
+    LibImuEskfData_s d = {0};
     d.quat = Lib_Math_QuatIdentity();
     d.temperature = NAN;
 
@@ -485,4 +407,4 @@ BMI088KalmanEskf_Data_t BMI088KalmanEskfGetData(const BMI088KalmanEskfInstance *
     return d;
 }
 
-#endif /* DRVLIB_BMI088_KALMAN_ESKF_USED && DRV_BMI088_USED && LIB_IMU_PREPROC_USED && LIB_ESKF_USED */
+#endif /* LIB_IMU_ESKF_USED */

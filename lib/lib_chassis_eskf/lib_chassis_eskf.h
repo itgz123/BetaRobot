@@ -103,7 +103,7 @@
  * 的通用化提取：状态/传播/量测/置信度/门控算法保持一致，但：
  *   - 轮数 n 可变（1..LIB_CHASSIS_MAX_WHEEL），轮型由 LibChassisConfig_s 决定；
  *   - 轮速约束行/侧向行由 lib_chassis 的 J 行生成，不再把"四舵轮"写死；
- *   - 输入直接是 lib_imu_preproc 的输出，不依赖 BMI088/Kalman drvlib；
+ *   - 输入直接是 lib_imu_preproc 的输出，不依赖具体 IMU 驱动或 lib_imu_eskf；
  *   - 正解/门控用有效轮，而不是四轮等权；
  *   - 不含 WFC/法向力计算模型；静态支持力由调用方传入，本模块只做
  *     `Fn_dynamic = Fn_static × conf`。

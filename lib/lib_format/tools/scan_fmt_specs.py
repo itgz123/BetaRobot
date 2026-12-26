@@ -7,7 +7,7 @@
 报错）。本脚本用来找出全仓库还有哪些调用点在用不支持的说明符。
 
 用法：
-    python3 scan_fmt_specs.py [目录...]        # 默认扫仓库根的 bsp drv drvlib app lib
+    python3 scan_fmt_specs.py [目录...]        # 默认扫仓库根的 bsp drv app lib
     python3 scan_fmt_specs.py --all app        # 也报"不在日志宏调用里"的含 % 字面量
     python3 scan_fmt_specs.py --quiet drv      # 只输出不支持项，不输出统计
 
@@ -29,7 +29,7 @@ import re
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
-DEFAULT_DIRS = ["bsp", "drv", "drvlib", "app", "lib"]
+DEFAULT_DIRS = ["bsp", "drv", "app", "lib"]
 
 # 触发"这是格式串"的调用名（出现在字面量同一行之前的调用括号内）
 FMT_CALLS = ("BSPLOG", "BSPLog", "BSPLogV", "LIBFORMAT", "LOG_")
@@ -108,7 +108,7 @@ def bad_specs(lit: str):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="列出 lib_format 不支持的格式说明符")
-    ap.add_argument("dirs", nargs="*", default=None, help="待扫描目录（默认 bsp drv drvlib app lib）")
+    ap.add_argument("dirs", nargs="*", default=None, help="待扫描目录（默认 bsp drv app lib）")
     ap.add_argument("--all", action="store_true", help="检查所有含 %% 的字面量，而不只是日志宏调用里的")
     ap.add_argument("--quiet", action="store_true", help="只输出不支持项，不输出统计")
     args = ap.parse_args()

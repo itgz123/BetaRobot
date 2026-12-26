@@ -26,6 +26,7 @@ betarobot_module(LIB_FSM_TABLE SOURCES lib_fsm_table/lib_fsm_table.c)
 betarobot_module(LIB_HAMMING SOURCES
     lib_hamming/lib_hamming.c
     lib_hamming/lib_hamming_ext.c)
+betarobot_module(LIB_IMU_ESKF DEPENDS LIB_IMU_PREPROC LIB_ESKF SOURCES lib_imu_eskf/lib_imu_eskf.c)
 betarobot_module(LIB_IMU_PREPROC DEPENDS LIB_MATH SOURCES lib_imu_preproc/lib_imu_preproc.c)
 betarobot_module(LIB_EKF DEPENDS LIB_MATH SOURCES lib_kf/lib_ekf/lib_ekf.c)
 betarobot_module(LIB_ESKF DEPENDS LIB_MATH SOURCES lib_kf/lib_eskf/lib_eskf.c)
@@ -69,6 +70,7 @@ set(MODULE_INCLUDE_DIRS
     lib_fsm_state
     lib_fsm_table
     lib_hamming
+    lib_imu_eskf
     lib_imu_preproc
     lib_kf
     lib_kf/lib_ekf
