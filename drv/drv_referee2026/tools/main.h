@@ -21,7 +21,7 @@
  * 定义即开（`#define ..._USED 0` 那种写法在这里帮倒忙）。 */
 #define HAL_UART_MODULE_ENABLED
 
-/* 板载 UART 枚举：成员抄自 bsp/bsp_map/DJI_C/bsp_map.h。PC 上不查硬件映射，
+/* 板载 UART 枚举：成员抄自 board_config/DJI_C/bsp_map.h。PC 上不查硬件映射，
  * 只要求"能取到一个值"（测试里用它验 Config 把它原样透传给了 bsp）。 */
 typedef enum
 {

@@ -127,7 +127,7 @@ do {
 - **`tick == 0` 兼作"从未收到"**（`DWT_GetTimeUs()` 恰好返回 0 只有上电后头 1µs）。
 - **bsp 的 RX 缓冲每次续收前会被清**，回调内必须把 `rx_buff[0..rx_len)` 消费干净。
 - **图传链路上 0xA5 与 0xA9 混跑**（图传遥控帧）：0xA9 不以 0xA5 打头，状态机天然跳过去。
-  **解析 0xA9 不在本模块范围内**（见 `cubemx/board_config/硬件分配.md`）。
+  **解析 0xA9 不在本模块范围内**（见 `board_config/硬件分配.md`）。
 - **0xA9 遥控帧的 CRC 口径存疑、无权威出处**：`public/referee2026_proto.{h,c}` 备了一张
   非反射（CRC-16/CCITT-FALSE）表，而参考工程 `rm_referee` 的 `imageRoad.c` 用**反射**表校验
   `0xA9 0x53`；官方协议与附录里没有 0xA9 帧，无法裁决。那张表零运行期消费者 —— 真要实现

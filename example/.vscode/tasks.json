@@ -14,7 +14,7 @@
       ]
     },
     {
-      "label": "build",
+      "label": "build debug",
       "type": "shell",
       "command": "cmake",
       "options": {
@@ -42,7 +42,7 @@
       "options": {
         "cwd": "${workspaceFolder}"
       },
-      "detail": "配置并编译当前 app（Release）",
+      "detail": "配置并编译应用（Release）",
       "problemMatcher": [
         "$gcc"
       ],

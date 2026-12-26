@@ -14,7 +14,7 @@ EXAMPLE = FRAMEWORK / "example"
 ITEMS = {
     "CMakeLists.txt": "应用构建入口、板型、模块与 JSF AV 规则",
     "CMakePresets.json": "ARM 工具链和 Debug / Release 预设",
-    "app": "最小固件入口，供 CubeMX main.c 调用",
+    "app": "最小固件入口，供板级 main.c 调用",
     ".vscode": "编译、烧录、调试和代码索引配置",
     ".clang-format": "C/C++ 格式化规则",
     ".editorconfig": "编辑器 UTF-8、LF 和文件末尾换行",
@@ -49,7 +49,9 @@ def choose():
     names = list(ITEMS)
     for number, name in enumerate(names, 1):
         print(f"{number:2}. {name:<21} {ITEMS[name]}")
-    answer = input("输入编号（空格或逗号分隔；回车选择 1–8，0 退出）：").strip()
+    answer = input("输入编号（空格或逗号分隔；all 全选，回车选择 1–8，0 退出）：").strip()
+    if answer.lower() == "all":
+        return names
     if not answer:
         return names[:8]
     if answer == "0":
@@ -63,7 +65,7 @@ def choose():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--board", choices=["DM_MC02", "DJI_A", "DJI_C"], default="DM_MC02")
-    parser.add_argument("--copy", choices=ITEMS, nargs="+", help="非交互模式，按名称选择模板")
+    parser.add_argument("--copy", choices=[*ITEMS, "all"], nargs="+", help="按名称选择模板，all 全选")
     parser.add_argument("--list", action="store_true", help="列出模板及功能")
     parser.add_argument("--check", action="store_true", help="仅检查本地环境")
     parser.add_argument("--git-lf", action="store_true", help="仅对应用仓库设置 core.autocrlf=input 和 core.eol=lf")
@@ -82,12 +84,14 @@ def main():
         report(FRAMEWORK)
         return
     selected = args.copy or choose()
+    if "all" in selected:
+        selected = list(ITEMS)
     if not selected:
         return
     if args.git_lf and not (root / ".git").exists():
         parser.error("--git-lf 需要先在应用目录执行 git init")
-    sources = {"cubemx": FRAMEWORK / "cubemx" / args.board,
-               "bsp_map": FRAMEWORK / "bsp/bsp_map" / args.board}
+    board_dir = FRAMEWORK / "board_config" / args.board
+    sources = {"cubemx": FRAMEWORK / "cubemx" / args.board, "bsp_map": board_dir}
     values = {"BOARD": args.board}
     for folder, key in (("cubemx", "HAL_DIR"), ("bsp_map", "MAP_DIR")):
         values[key] = "${CMAKE_CURRENT_SOURCE_DIR}/" + folder if folder in selected else ""
@@ -97,8 +101,14 @@ def main():
         if destination.exists() or destination.is_symlink():
             print(f"跳过已存在的 {item}（不会合并或覆盖）")
             continue
-        if source.is_dir():
+        if item == "bsp_map":
+            destination.mkdir()
+            for filename in ("bsp_map.c", "bsp_map.h"):
+                shutil.copy2(source / filename, destination / filename)
+        elif source.is_dir():
             shutil.copytree(source, destination, ignore=shutil.ignore_patterns(".git", "build", "__pycache__"))
+            if item == "cubemx":
+                shutil.copy2(board_dir / "main.c", destination / "Core/Src/main.c")
         else:
             shutil.copy2(source, destination)
         if item == "CMakeLists.txt":

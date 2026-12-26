@@ -149,7 +149,7 @@ python3 BetaRobot/scripts/jsf-av/check_recursion.py --scope cubemx        # 第�
 
 **实测（当前固件）**：`nm` 里 `malloc`/`free`/`calloc`/`realloc`/`_sbrk` **一个都没有**，本来就已经合规。
 
-**旁注**：链接脚本 `cubemx/board_config/*/STM32F4xx_FLASH.ld` 仍保留 `_Min_Heap_Size = 0x200`（512 B）。它只是给 `_sbrk` 留的空间，当前无人引用因而白留；确认永不用堆后可以删掉。
+**旁注**：链接脚本 `board_config/*/STM32F4xx_FLASH.ld` 仍保留 `_Min_Heap_Size = 0x200`（512 B）。它只是给 `_sbrk` 留的空间，当前无人引用因而白留；确认永不用堆后可以删掉。
 
 ---
 
@@ -172,7 +172,7 @@ python3 BetaRobot/scripts/jsf-av/check_recursion.py --scope cubemx        # 第�
    | `drv/drv_bmi088/drv_bmi088.c` 单文件 | 0 B RAM | **+10135 B RAM** |
    | 全工程链接后 | 56808 B RAM | **298696 B（128 KB RAM 的 227%）** ✗ |
 
-   RAM 超出板载容量 167 KB，**物理上装不下**。（试过用 `INSERT AFTER .rodata` 的附加脚本把这些段挪去 FLASH，ld 仍把它们留在 `.data`；真要做只能改 `cubemx/board_config/*/STM32F4xx_*.ld`，且改完 FLASH 要占 68%、控制环里每条检查都是几个周期。）
+   RAM 超出板载容量 167 KB，**物理上装不下**。（试过用 `INSERT AFTER .rodata` 的附加脚本把这些段挪去 FLASH，ld 仍把它们留在 `.data`；真要做只能改 `board_config/*/STM32F4xx_*.ld`，且改完 FLASH 要占 68%、控制环里每条检查都是几个周期。）
 3. **trap 模式（`-fsanitize-undefined-trap-on-error`）可行但当前不开**：它不需要任何运行库（驱动**自己就不加 `-lubsan`**，实测），RAM **零增长**，FLASH +65.6%（119820 → 198376）。代价是只有 `udf` 地址、没有"哪个文件第几行"的诊断。它的价值只是"调试档"，当前不需要。
 
 **将来若要开**：建议 Debug/CI 档用 trap 模式，Release 关。**不要**常开——控制环跑 1 kHz，UB 检查的周期开销会咬人；而且 UB 真发生时正确的反应是"控制输出不可信 → 停"，不是打日志继续跑。

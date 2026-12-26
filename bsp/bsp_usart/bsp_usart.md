@@ -713,7 +713,7 @@ ORE/FE 之后 `rx_restart_fail` 是否保持 0（RX 未停摆）、人为断流�
 ## 7. 已知问题 / 后续
 
 - **`app/example/app_cfg.h` 的 DJI_A 分支已失效**：`#define LOG_UART UART_1`，但
-  `bsp/bsp_map/DJI_A/bsp_map.h` 的 `BoardUART_e` 里没有 `UART_1`（只有 `UART_SBUS/UART_2/UART_3/UART_7/UART_8/UART_4Pin_6`），
+  `board_config/DJI_A/bsp_map.h` 的 `BoardUART_e` 里没有 `UART_1`（只有 `UART_SBUS/UART_2/UART_3/UART_7/UART_8/UART_4Pin_6`），
   把 `example` 切到 DJI_A 会编译失败。与本次重构无关，属模板里的历史遗留。
 - **RX 停摆后的自动重启由上层触发、实现收在 bsp**（`USARTRecoverRxIfStalled`，见 §3.7），
   但有两条边界：

@@ -5,7 +5,7 @@
       "name": "DAPlink - Launch (Debug)",
       "type": "cortex-debug",
       "request": "launch",
-      "preLaunchTask": "build",
+      "preLaunchTask": "build debug",
       "cwd": "${workspaceFolder}",
       "executable": "${workspaceFolder}/build/Debug/${workspaceFolderBasename}.elf",
       "svdFile": "${workspaceFolder}/build/debug/device.svd",

@@ -20,7 +20,7 @@
 
 ### 2.1 链接脚本 `STM32H723XG_FLASH.ld`
 
-**位置**：`cubemx/board_config/DM_MC02/STM32H723XG_FLASH.ld`
+**位置**：`board_config/DM_MC02/STM32H723XG_FLASH.ld`
 
 **添加内容**（在 `.bss` 段之后）：
 
@@ -115,7 +115,7 @@ _siitcmram = LOADADDR(.itcmram);
 
 ### 2.2 启动文件 `startup_stm32h723xx.s`
 
-**位置**：`cubemx/board_config/DM_MC02/startup_stm32h723xx.s`
+**位置**：`board_config/DM_MC02/startup_stm32h723xx.s`
 
 **添加内容**（在 `.bss` 清零之后、`__libc_init_array` 之前）：
 
