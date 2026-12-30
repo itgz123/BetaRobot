@@ -56,6 +56,19 @@ static float FilterTorque(AxisNotch_s *filter, float input)
     return output;
 }
 
+/** @brief 普通往返与组合基准共用 JERK 规划、坐标变换及前馈预览。 */
+static bool UsesJerk(AxisLiteExcitation_e source)
+{
+    return source == AXIS_LITE_EXC_JERK || source == AXIS_LITE_EXC_BENCHMARK;
+}
+
+/** @brief 正弦持续与间隔分别取整，组合周期和实际采样共用相同的整微秒时基。 */
+static uint64_t SweepSlotUs(const SineSweepParam_s *sweep)
+{
+    const uint64_t duration = (uint64_t)(sweep->duration * 1e6 + 0.5);
+    return duration + (sweep->interval > 0.0f ? (uint64_t)(sweep->interval * 1e6 + 0.5) : 0u);
+}
+
 #ifdef LIB_TRAJ_USED
 /** @brief 按指定档位的 V/A/J 约束规划静止到静止的单程轨迹。 */
 static bool PlanJerkLeg(LibTraj_Traj_s *plan, const AxisLiteJerkLevel_s *motion, float start, float end)
@@ -83,6 +96,34 @@ static bool InitJerk(AxisPidLiteInstance *inst)
         inst->jerk_period_us += 2u * inst->jerk_leg_us[index] * level->cycles;
     }
     return inst->jerk_period_us > 0;
+}
+
+/** @brief 在整程和正弦参数校验成功后，预规划等距台阶和两段激励之间的转场。 */
+static bool InitBenchmark(AxisPidLiteInstance *inst)
+{
+    const AxisLiteBenchmarkParam_s *params = &inst->benchmark_params;
+    const AxisLiteJerkParam_s *motion = &inst->jerk_params;
+    const AxisLiteJerkLevel_s *limits = &motion->levels[motion->num_levels - 1u];
+    const SineSweepParam_s *sweep = &inst->sine_sweep_params;
+    AxisLiteBenchmarkPlan_s *plan = &inst->benchmark_plan;
+    if (!params->step_count || !Lib_Math_IsFinite(params->step_hold_s) || params->step_hold_s <= 0.0f ||
+        !Lib_Math_IsFinite(params->sine_start) || params->sine_start < motion->position_min || params->sine_start > motion->position_max)
+        return false;
+    for (unsigned i = 0; i < sweep->num_freqs; ++i)
+    {
+        const float amplitude = sweep->amplitude_start + (float)i * sweep->amplitude_step;
+        const float end = params->sine_start + 2.0f * amplitude;
+        if (amplitude == 0.0f || end < motion->position_min || end > motion->position_max)
+            return false;
+    }
+    const float step = (motion->position_max - motion->position_min) / params->step_count;
+    if (!PlanJerkLeg(&plan->step, limits, 0.0f, step) || !PlanJerkLeg(&plan->transfer, limits, 0.0f, motion->position_max - params->sine_start))
+        return false;
+    plan->step_us = (uint64_t)((plan->step.total + params->step_hold_s) * 1e6f + 0.5f);
+    plan->transfer_us = (uint64_t)((plan->transfer.total + motion->hold_s) * 1e6f + 0.5f);
+    plan->sweep_us = SweepSlotUs(sweep) * sweep->num_freqs;
+    plan->period_us = inst->jerk_period_us + 2u * params->step_count * plan->step_us + 2u * plan->transfer_us + plan->sweep_us;
+    return plan->step_us > 0 && plan->period_us > inst->jerk_period_us;
 }
 #endif
 
@@ -158,7 +199,7 @@ static bool ValidLoadTable(const AxisLiteLoadTable_s *table)
 /** @brief 保存三项独立配置，仅初始化所选激励和闭环需要的轨迹或状态反馈增益。 */
 int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_s *cfg)
 {
-    if (inst == NULL || cfg == NULL || cfg->loop > AXIS_PID_LITE_LQI || cfg->excitation > AXIS_LITE_EXC_POSITION_SINE_SWEEP || (cfg->ff_mask & ~AXIS_LITE_FF_ALL))
+    if (inst == NULL || cfg == NULL || cfg->loop > AXIS_PID_LITE_LQI || cfg->excitation > AXIS_LITE_EXC_BENCHMARK || (cfg->ff_mask & ~AXIS_LITE_FF_ALL))
     {
         return -1;
     }
@@ -181,7 +222,7 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
     }
     inst->pulse_params = cfg->pulse_params;
     inst->jerk_params = cfg->jerk_params;
-    if (cfg->excitation == AXIS_LITE_EXC_JERK)
+    if (UsesJerk(cfg->excitation))
     {
 #ifdef LIB_TRAJ_USED
         if (!InitJerk(inst))
@@ -212,7 +253,7 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
     inst->sine_params = cfg->sine_params;
     inst->multi_sine_params = cfg->multi_sine_params;
     inst->sine_sweep_params = cfg->sine_sweep_params;
-    if (cfg->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP)
+    if (cfg->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP || cfg->excitation == AXIS_LITE_EXC_BENCHMARK)
     {
         const SineSweepParam_s *sweep = &cfg->sine_sweep_params;
         if (sweep->num_freqs == 0 || !Lib_Math_IsFinite(sweep->duration) || sweep->duration < 1e-6f ||
@@ -229,6 +270,15 @@ int8_t AxisPidLiteInit(AxisPidLiteInstance *inst, const AxisPidLite_Init_Config_
                 return -1;
         }
     }
+
+#ifdef LIB_TRAJ_USED
+    if (cfg->excitation == AXIS_LITE_EXC_BENCHMARK)
+    {
+        inst->benchmark_params = cfg->benchmark_params;
+        if (!InitBenchmark(inst))
+            return -1;
+    }
+#endif
 
     // 初始化匀速摩擦辨识参数
     inst->friction_cv_params = cfg->friction_cv_params;
@@ -383,8 +433,7 @@ static bool SweepSample(const SineSweepParam_s *params, uint64_t elapsed_us, flo
     if (params->num_freqs == 0 || !(params->duration >= 1e-6f))
         return false;
     const uint64_t duration_us = (uint64_t)(params->duration * 1e6 + 0.5);
-    const uint64_t interval_us = params->interval > 0.0f ? (uint64_t)(params->interval * 1e6 + 0.5) : 0;
-    const uint64_t slot_us = duration_us + interval_us;
+    const uint64_t slot_us = SweepSlotUs(params);
     const uint64_t local_us = elapsed_us % slot_us;
     if (local_us >= duration_us)
         return false;
@@ -628,21 +677,69 @@ static AxisLiteRef_s SineReference(const AxisPidLiteInstance *inst, uint64_t ela
     float time_s = (float)elapsed_us * 1e-6f;
     float frequency = inst->sine_params.freq;
     float amplitude = inst->sine_params.amplitude;
-    if (inst->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP &&
+    const bool benchmark = inst->excitation == AXIS_LITE_EXC_BENCHMARK;
+    const float start = benchmark ? inst->benchmark_params.sine_start : inst->base_angle;
+    if ((inst->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP || benchmark) &&
         !SweepSample(&inst->sine_sweep_params, elapsed_us, &time_s, &frequency, &amplitude))
-        return (AxisLiteRef_s){.position = inst->base_angle};
+        return (AxisLiteRef_s){.position = start};
     if (marker != NULL)
-        *marker = frequency;
+        *marker = benchmark ? 100.0f + frequency : frequency;
     const float omega = M_2PI * frequency;
     float sine, cosine;
     Lib_Math_SinCos(omega * time_s, &sine, &cosine);
-    return (AxisLiteRef_s){.position = inst->base_angle + amplitude * (1.0f - cosine),
+    return (AxisLiteRef_s){.position = start + amplitude * (1.0f - cosine),
                            .speed = amplitude * omega * sine,
                            .acceleration = amplitude * omega * omega * cosine,
                            .jerk = -amplitude * omega * omega * omega * sine};
 }
 
 #ifdef LIB_TRAJ_USED
+/** @brief 平移或镜像从零开始的预规划位移。到达后固定在精确目标位置，速度、加速度、jerk 均为零。 */
+static AxisLiteRef_s BenchmarkLeg(const LibTraj_Traj_s *plan, uint64_t local_us, float from, float to)
+{
+    const float local = (float)local_us * 1e-6f;
+    if (local >= plan->total)
+        return (AxisLiteRef_s){.position = to};
+    LibTraj_Output_s sample;
+    LibTrajEval(plan, local, &sample);
+    const float sign = to > from ? 1.0f : -1.0f;
+    return (AxisLiteRef_s){.position = from + sign * sample.position,
+                           .speed = sign * sample.velocity,
+                           .acceleration = sign * sample.acceleration,
+                           .jerk = sign * sample.jerk};
+}
+
+/** @brief 整程扫描结束后，从上端逐级下行、逐级上行，转到正弦起点扫频，再回到上端。 */
+static AxisLiteRef_s BenchmarkReference(const AxisPidLiteInstance *inst, uint64_t elapsed_us, float *marker)
+{
+    const AxisLiteBenchmarkPlan_s *plan = &inst->benchmark_plan;
+    const AxisLiteBenchmarkParam_s *params = &inst->benchmark_params;
+    const float high = inst->jerk_params.position_max;
+    const float low = inst->jerk_params.position_min;
+    const unsigned count = params->step_count;
+    const uint64_t stairs_us = 2u * count * plan->step_us;
+    if (elapsed_us < stairs_us)
+    {
+        const unsigned index = (unsigned)(elapsed_us / plan->step_us);
+        const unsigned step = index < count ? count - index : index - count;
+        const unsigned next = index < count ? step - 1u : step + 1u;
+        const float height = (high - low) / (float)count;
+        // 按绝对级号取端点，避免逐级累加产生漂移；停留期间也保留当前台阶编号。
+        const float from = step == count ? high : low + (float)step * height;
+        const float to = next == count ? high : low + (float)next * height;
+        if (marker != NULL)
+            *marker = -(float)(index + 1u);
+        return BenchmarkLeg(&plan->step, elapsed_us % plan->step_us, from, to);
+    }
+    elapsed_us -= stairs_us;
+    if (elapsed_us < plan->transfer_us)
+        return BenchmarkLeg(&plan->transfer, elapsed_us, high, params->sine_start);
+    elapsed_us -= plan->transfer_us;
+    if (elapsed_us < plan->sweep_us)
+        return SineReference(inst, elapsed_us, marker);
+    return BenchmarkLeg(&plan->transfer, elapsed_us - plan->sweep_us, params->sine_start, high);
+}
+
 /** @brief 按绝对时间查进场段或循环档位。仅实际采样记录档号，预览不改变当前档位。 */
 static AxisLiteRef_s JerkReference(const AxisPidLiteInstance *inst, uint64_t elapsed_us, uint8_t *level_index, float *level)
 {
@@ -653,7 +750,10 @@ static AxisLiteRef_s JerkReference(const AxisPidLiteInstance *inst, uint64_t ela
     bool returning = false;
     if (elapsed_us >= entry_us)
     {
-        elapsed_us = (elapsed_us - entry_us) % inst->jerk_period_us;
+        const uint64_t period = inst->excitation == AXIS_LITE_EXC_BENCHMARK ? inst->benchmark_plan.period_us : inst->jerk_period_us;
+        elapsed_us = (elapsed_us - entry_us) % period;
+        if (elapsed_us >= inst->jerk_period_us)
+            return BenchmarkReference(inst, elapsed_us - inst->jerk_period_us, level);
         while (index + 1u < motion->num_levels)
         {
             const uint64_t duration_us = 2u * inst->jerk_leg_us[index] * motion->levels[index].cycles;
@@ -732,6 +832,7 @@ static AxisLiteRef_s GenerateReference(AxisPidLiteInstance *inst, const AxisLite
     case AXIS_LITE_EXC_POSITION_SINE_SWEEP:
         return SineReference(inst, elapsed_us, marker);
     case AXIS_LITE_EXC_JERK:
+    case AXIS_LITE_EXC_BENCHMARK:
 #ifdef LIB_TRAJ_USED
         return JerkReference(inst, elapsed_us, &inst->jerk_level_index, marker);
 #else
@@ -750,7 +851,7 @@ static AxisLiteRef_s PreviewReference(const AxisPidLiteInstance *inst, AxisLiteR
     if (inst->excitation == AXIS_LITE_EXC_SINE || inst->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP)
         return SineReference(inst, elapsed_us + (uint64_t)(preview * 1e6f + 0.5f), NULL);
 #ifdef LIB_TRAJ_USED
-    if (inst->excitation == AXIS_LITE_EXC_JERK)
+    if (UsesJerk(inst->excitation))
         return JerkReference(inst, elapsed_us + (uint64_t)(preview * 1e6f + 0.5f), NULL, NULL);
 #endif
     const float delta_acc = target.jerk * preview;
@@ -810,12 +911,17 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
     }
     const uint64_t delay_us = inst->excitation == AXIS_LITE_EXC_EXTERNAL ? 0 : (uint64_t)inst->delay_ms * 1000ULL;
     const uint64_t elapsed_us = now_us - inst->init_time_us;
+    // 仅有绝对端点的往返激励可选机械坐标。Yaw 累计圈数模式仍使用原位置反馈。
+    const bool encoder_endpoints = (UsesJerk(inst->excitation) && inst->jerk_params.encoder_endpoints) ||
+                                   (inst->excitation == AXIS_LITE_EXC_CV && !inst->friction_cv_params.wrap_mode && inst->friction_cv_params.encoder_endpoints);
+    const float motion_angle = encoder_endpoints ? state->encoder : angle;
     AxisLiteRef_s target = {.position = angle};
     float output = inst->params.gravity_ff;
     float feedback = 0.0f;
     float marker = 0.0f;
     uint64_t motion_us = 0;
-    if (elapsed_us < delay_us)
+    // 编码器端点没有有效机械角时无法换算参考，本拍沿用等待期的重力输出。
+    if (elapsed_us < delay_us || (encoder_endpoints && !Lib_Math_IsFinite(motion_angle)))
     {
         inst->params.inertia_ff = 0.0f;
         inst->params.friction_ff = 0.0f;
@@ -826,10 +932,10 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         if (!inst->calc_flag)
         {
             inst->base_angle = angle;
-            inst->cv_position = angle;
-            inst->sine_start_us = now_us;
+            inst->cv_position = motion_angle;
+            inst->position_start_us = now_us;
 #ifdef LIB_TRAJ_USED
-            if (inst->excitation == AXIS_LITE_EXC_JERK && !PlanJerkLeg(&inst->jerk_entry, &inst->jerk_params.levels[0], angle, inst->jerk_params.position_max))
+            if (UsesJerk(inst->excitation) && !PlanJerkLeg(&inst->jerk_entry, &inst->jerk_params.levels[0], motion_angle, inst->jerk_params.position_max))
             {
                 inst->params.inertia_ff = 0.0f;
                 inst->params.friction_ff = 0.0f;
@@ -841,8 +947,11 @@ float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *sta
         }
         const float dt = CalcDt(inst, now_us);
         const bool position_sine = inst->excitation == AXIS_LITE_EXC_SINE || inst->excitation == AXIS_LITE_EXC_POSITION_SINE_SWEEP;
-        motion_us = position_sine ? now_us - inst->sine_start_us : elapsed_us - delay_us;
-        target = GenerateReference(inst, ref, angle, motion_us, dt, &marker);
+        motion_us = (position_sine || encoder_endpoints || inst->excitation == AXIS_LITE_EXC_BENCHMARK) ? now_us - inst->position_start_us : elapsed_us - delay_us;
+        target = GenerateReference(inst, ref, motion_angle, motion_us, dt, &marker);
+        // 固定基座采集：只平移位置参考，保留轨迹的 v/a/j。闭环和 CH4 仍用世界角，位置误差等于 q_ref − q。
+        if (encoder_endpoints)
+            target.position = angle + (target.position - motion_angle);
         const AxisLiteRef_s predicted = PreviewReference(inst, target, motion_us);
         CalcFeedforward(inst, predicted.acceleration, predicted.speed, state->encoder);
         const float controller = CalcClosedLoop(inst, angle, speed, target.position, target.speed, dt);

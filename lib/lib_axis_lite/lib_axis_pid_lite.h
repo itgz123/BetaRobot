@@ -70,6 +70,7 @@ float AxisPidLiteLimitTorque(AxisPidLiteInstance *inst, float requested, float m
  *       +0～2：轴侧位置、速度、反馈力矩；+3～6：当前参考位置、速度、加速度、jerk。
  *       +7～9：重力、惯量、摩擦前馈（含可选位置偏置）；+10：净反馈力矩；+11：注入力矩（均为轴侧 Nm）。
  *       +12：陷波后、限幅前的电机请求力矩；+13：CV/JERK 档号或正弦类频率 (Hz)；+14：激励时间 (s)。
+ *       BENCHMARK 的 +13 为整程档号、负的台阶序号或 100 + 正弦频率 (Hz)，进场、转场、正弦间隔为 0。
  *       失能时由 App 调用 AxisPidLiteVofaDisabled 刷新反馈，不执行控制器。
  */
 float AxisPidLiteCalculate(AxisPidLiteInstance *inst, const AxisLiteState_s *state, const AxisLiteRef_s *ref);

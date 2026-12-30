@@ -440,10 +440,11 @@ static void TestEnableDelay(void)
         .vel_pid.kp = 1.0f,
         .friction_cv_params = {.speeds = {0.1f}, .num_speeds = 1},
         .sine_sweep_params = {.start_freq = 1.0f, .duration = 1.0f, .amplitude_start = 0.1f, .num_freqs = 2},
+        .benchmark_params = {.step_count = 4, .step_hold_s = 0.1f, .sine_start = -0.1f},
         .jerk_params = {.position_min = -0.2f, .position_max = 0.2f, .num_levels = 1, .levels = {{.vmax = 0.25f, .amax = 1.0f, .jmax = 10.0f}}},
     };
     const AxisLiteRef_s ref = {.speed = 1.0f};
-    for (uint8_t source = AXIS_LITE_EXC_NONE; source <= AXIS_LITE_EXC_POSITION_SINE_SWEEP; ++source)
+    for (uint8_t source = AXIS_LITE_EXC_NONE; source <= AXIS_LITE_EXC_BENCHMARK; ++source)
     {
         config.excitation = (AxisLiteExcitation_e)source;
         assert(AxisPidLiteInit(&axis, &config) == 0);
@@ -712,6 +713,71 @@ static void TestWrapCv(void)
     }
 }
 
+/** @brief 同一实例反复使能，五种基座角下的进场、两端停留、重力和机械位置误差。 */
+static void TestEncoderEndpoints(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .excitation = AXIS_LITE_EXC_JERK,
+        .loop = AXIS_PID_LITE_CASCADE,
+        .ff_mask = AXIS_LITE_FF_GRAVITY,
+        .params.gravity = 0.6f,
+        .pos_pid.kp = 3.0f,
+        .vel_pid.kp = 1.0f,
+        .delay_ms = 100,
+        .vofa_enable = true,
+        .jerk_params = {.encoder_endpoints = true, .position_min = 2.08f, .position_max = 2.66f, .hold_s = 0.5f, .num_levels = 1,
+                        .levels = {{.vmax = 0.1f, .amax = 2.0f, .jmax = 40.0f}}},
+    };
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    for (int i = -2; i <= 2; ++i)
+    {
+        AxisPidLiteResetFeedback(&axis);
+        const float offset = -2.218f - 0.13f * (float)i;
+        AxisLiteState_s state = {.encoder = 2.35f, .position = 2.35f + offset};
+        CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), 0.6f * cosf(state.position));
+        assert(!axis.calc_flag);
+        now_us += 101000;
+        AxisPidLiteCalculate(&axis, &state, NULL);
+        CheckNear(channels[4], state.position);
+        CheckNear(channels[5], 0.0f);
+        CheckNear(channels[14], 0.0f);
+        now_us += (uint64_t)lroundf(axis.jerk_entry.total * 1e6f) + 250000u;
+        for (int end = 0; end < 3; ++end)
+        {
+            const float goal = end == 1 ? 2.08f : 2.66f;
+            state.encoder = goal - 0.01f;
+            state.position = state.encoder + offset + 0.002f * (float)end;
+            AxisPidLiteCalculate(&axis, &state, NULL);
+            CheckNear(channels[4] - channels[1] + state.encoder, goal);
+            CheckNear(axis.pos_pid.error, 0.01f);
+            CheckNear(channels[5], 0.0f);
+            CheckNear(channels[8], 0.6f * cosf(state.position));
+            now_us += axis.jerk_leg_us[0];
+        }
+    }
+
+    // CV 仅看机械角换向；世界角一直小于两个机械阈值。
+    config.excitation = AXIS_LITE_EXC_CV;
+    config.loop = AXIS_PID_LITE_VELOCITY;
+    config.delay_ms = 0;
+    config.friction_cv_params = (FrictionCvParam_s){.encoder_endpoints = true, .limit_min = 2.08f, .limit_max = 2.66f,
+                                                  .speeds = {0.15f, 0.22f}, .num_speeds = 2};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    AxisLiteState_s state = {.encoder = 2.3f, .position = -0.1f};
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[4], state.position);
+    CheckNear(channels[5], 0.15f);
+    state = (AxisLiteState_s){.encoder = 2.66f, .position = 0.26f};
+    now_us += 2000;
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[5], -0.15f);
+    state = (AxisLiteState_s){.encoder = 2.08f, .position = -0.32f};
+    now_us += 2000;
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[5], 0.22f);
+}
+
 /** @brief 验证限 jerk 激励从静止开始、两端停留、回程反向及开环惯量前馈。 */
 static void TestJerkRoundTrip(void)
 {
@@ -801,6 +867,76 @@ static void TestJerkLevels(void)
     config.jerk_params.num_levels = 0;
     assert(AxisPidLiteInit(&axis, &config) == -1);
     config.jerk_params.num_levels = AXIS_LITE_JERK_MAX_LEVELS + 1;
+    assert(AxisPidLiteInit(&axis, &config) == -1);
+}
+
+/** @brief 组合激励在机械坐标中往返，跨段前馈预览不得提前改变本拍的标记或位置。 */
+static void TestBenchmark(void)
+{
+    AxisPidLiteInstance axis;
+    AxisPidLite_Init_Config_s config = {
+        .excitation = AXIS_LITE_EXC_BENCHMARK,
+        .loop = AXIS_PID_LITE_OPEN,
+        .ff_mask = AXIS_LITE_FF_INERTIA | AXIS_LITE_FF_DELAY,
+        .params = {.inertia = 1.0f, .feedforward_delay_s = 0.05f},
+        .vofa_enable = true,
+        .jerk_params = {.position_min = 2.0f, .position_max = 2.4f, .hold_s = 0.1f, .num_levels = 1, .encoder_endpoints = true,
+                        .levels = {{.vmax = 0.25f, .amax = 1.0f, .jmax = 10.0f}}},
+        .benchmark_params = {.step_count = 4, .step_hold_s = 0.2f, .sine_start = 2.1f},
+        .sine_sweep_params = {.start_freq = 1.0f, .freq_step = 1.0f, .duration = 1.0f, .interval = 0.25f, .amplitude_start = 0.05f, .num_freqs = 2},
+    };
+    const AxisLiteState_s state = {.position = 0.2f, .encoder = 2.4f};
+    assert(AxisPidLiteInit(&axis, &config) == 0);
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[14], 0.0f);
+    const AxisLiteBenchmarkPlan_s *plan = &axis.benchmark_plan;
+    const uint64_t start = now_us + 100000u;
+    const uint64_t steps = start + axis.jerk_period_us;
+    const uint64_t sweep = steps + 8u * plan->step_us + plan->transfer_us;
+    now_us = steps - 25000u;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), -0.25f);
+    CheckNear(channels[14], 1.0f);
+    for (unsigned i = 1; i <= 8; ++i)
+    {
+        now_us = steps + i * plan->step_us - 100000u;
+        AxisPidLiteCalculate(&axis, &state, NULL);
+        CheckNear(channels[14], -(float)i);
+        CheckNear(channels[4] - channels[1] + state.encoder, 2.0f + 0.1f * (float)(i <= 4 ? 4 - i : i - 4));
+        CheckNear(channels[5], 0.0f);
+        CheckNear(channels[6], 0.0f);
+        CheckNear(channels[7], 0.0f);
+    }
+    now_us = sweep - 25000u;
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[14], 0.0f);
+    CheckNear(channels[4], -0.1f);
+    assert(channels[9] > 1.0f);
+    for (unsigned i = 0; i < 2; ++i)
+    {
+        now_us = sweep + i * 1250000u + 500000u / (i + 1u);
+        AxisPidLiteCalculate(&axis, &state, NULL);
+        CheckNear(channels[14], 101.0f + (float)i);
+        CheckNear(channels[4], 0.0f);
+        now_us = sweep + i * 1250000u + 1100000u;
+        AxisPidLiteCalculate(&axis, &state, NULL);
+        CheckNear(channels[14], 0.0f);
+        CheckNear(channels[4], -0.1f);
+    }
+    assert(start + plan->period_us == sweep + 2500000u + plan->transfer_us);
+    now_us = start + plan->period_us - 25000u;
+    CheckNear(AxisPidLiteCalculate(&axis, &state, NULL), -0.25f);
+    CheckNear(channels[14], 0.0f);
+    now_us += 25000u;
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[14], 1.0f);
+    CheckNear(channels[4], 0.2f);
+    AxisPidLiteResetFeedback(&axis);
+    AxisPidLiteCalculate(&axis, &state, NULL);
+    CheckNear(channels[14], 0.0f);
+    config.benchmark_params.sine_start = 2.35f;
+    assert(AxisPidLiteInit(&axis, &config) == -1);
+    config.benchmark_params.sine_start = 2.1f;
+    config.benchmark_params.step_count = 0;
     assert(AxisPidLiteInit(&axis, &config) == -1);
 }
 
@@ -987,8 +1123,10 @@ int main(void)
     TestAmplitudeSweep();
     TestVelocityCv();
     TestWrapCv();
+    TestEncoderEndpoints();
     TestJerkRoundTrip();
     TestJerkLevels();
+    TestBenchmark();
     TestSineStart();
     TestSineLevels();
     TestGravityModel();

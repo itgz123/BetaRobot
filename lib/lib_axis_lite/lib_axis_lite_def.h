@@ -36,7 +36,7 @@ typedef struct
     float position; // 位置 (rad)，多圈累加值
     float speed;    // 速度 (rad/s)
     float torque;   // 力矩 (Nm)，仅用于 VOFA 观测，不参与控制律
-    float encoder;  // 位置负载表的实测机械角 (rad)，与表节点同坐标，不除以减速比；无表时不用填
+    float encoder;  // 位置表或编码器端点所用机械角 (rad)，不再除以减速比。用于端点时须与输出角同向、同尺度且行程内连续
 } AxisLiteState_s;
 
 /** @brief 前馈掩码，按位或组合。延迟只修正惯量、摩擦的取样时刻，不产生额外力矩。 */
@@ -64,6 +64,7 @@ typedef enum : uint8_t
     AXIS_LITE_EXC_SINE,                // 连续单频位置正弦 (rad)
     AXIS_LITE_EXC_JERK,                // 静止到静止的限 jerk 往返，使用 lib_traj_jerk
     AXIS_LITE_EXC_POSITION_SINE_SWEEP, // 逐档位置正弦 (rad)，整周期回到静止端点后换档
+    AXIS_LITE_EXC_BENCHMARK,           // 整程 JERK → 双向小台阶 → 多频位置正弦，重复到失能
 } AxisLiteExcitation_e;
 
 /** @brief 闭环类型；开环只去掉 PID，不失能电机，也不改变前馈和激励。 */
@@ -128,12 +129,34 @@ typedef struct
 /** @brief 限 jerk 往返参考，先用首档从实测角走到上端点，再逐档往返，末档结束后循环。 */
 typedef struct
 {
-    float position_min; // 下端点 (rad)，与输出侧位置反馈同坐标系
+    float position_min; // 下端点 (rad)，坐标系由 encoder_endpoints 指定
     float position_max; // 上端点 (rad)，须大于下端点
     float hold_s;       // 每端停留时间 (s)
     uint8_t num_levels; // 有效档数，1～AXIS_LITE_JERK_MAX_LEVELS，单档填 1
     AxisLiteJerkLevel_s levels[AXIS_LITE_JERK_MAX_LEVELS]; // 各档独立约束与往返次数，按数组顺序循环
+    bool encoder_endpoints; // true 用 state.encoder 规划进场与往返，false 沿用输出侧位置坐标
 } AxisLiteJerkParam_s;
+
+/** @brief 组合基准测试。复用 jerk_params 的行程、坐标和档位，正弦频点取 sine_sweep_params。 */
+typedef struct
+{
+    uint16_t step_count; // 单向等分数，先下行再上行，小台阶及转场使用整程末档 V/A/J
+    float step_hold_s;   // 每级到位后的参考停留时间 (s)，保持位置闭环
+    float sine_start;    // 正弦的静止起点 (rad)，与 JERK 同坐标，每档另一端为 sine_start + 2A
+} AxisLiteBenchmarkParam_s;
+
+#ifdef LIB_TRAJ_USED
+/** @brief 小台阶只规划一段，转场只规划一段；反向镜像复用，内存不随台阶数量增长。 */
+typedef struct
+{
+    LibTraj_Traj_s step;     // 从 0 到一个台阶高度的轨迹
+    LibTraj_Traj_s transfer; // 从 0 到上端与正弦起点之差的轨迹
+    uint64_t step_us;        // 单级运动和停留总时长 (μs)
+    uint64_t transfer_us;    // 单次转场和端点停留总时长 (μs)
+    uint64_t sweep_us;       // 全部正弦档位，包括各档间隔 (μs)
+    uint64_t period_us;      // 组合总周期，不含使能后的进场 (μs)
+} AxisLiteBenchmarkPlan_s;
+#endif
 
 /*============================================
  *              轴参数结构体
@@ -253,6 +276,7 @@ typedef struct
     float limit_max;                       // 限位模式：正向换向阈值 (rad，输出侧)
     float turns;                           // wrap 模式：单方向圈数，<=0 时不换向
     uint8_t wrap_mode;                     // 0=限位模式，1=wrap 模式
+    bool encoder_endpoints;                // 限位模式下 true 按 state.encoder 换向，false 按输出侧位置换向
 } FrictionCvParam_s;
 
 /*============================================
@@ -306,7 +330,9 @@ typedef struct
     AxisPidLiteMode_e loop;            // 闭环类型
     AxisLitePulseParam_s pulse_params; // 周期力矩脉冲
     AxisLiteJerkParam_s jerk_params;   // 限 jerk 往返参数
+    AxisLiteBenchmarkParam_s benchmark_params; // 组合激励的台阶和正弦起点
 #ifdef LIB_TRAJ_USED
+    AxisLiteBenchmarkPlan_s benchmark_plan; // 组合激励的两段附加轨迹与时序
     LibTraj_Traj_s jerk_plan[AXIS_LITE_JERK_MAX_LEVELS]; // 初始化预规划各档单程轨迹，回程镜像复用
     LibTraj_Traj_s jerk_entry;                           // 每次使能后从实际位置到上端点的首段轨迹
     uint64_t jerk_leg_us[AXIS_LITE_JERK_MAX_LEVELS];     // 各档单程时间，含终点停留 (μs)
@@ -328,7 +354,7 @@ typedef struct
 #endif
     uint32_t delay_ms;            // 每次使能后的启动等待时间 (ms)，EXTERNAL 不等待
     uint64_t init_time_us;        // 本次使能后首次调用 Calculate 的时间戳 (μs)
-    uint64_t sine_start_us;       // 等待结束后实际开始正弦的首拍时间戳 (μs)
+    uint64_t position_start_us;   // 正弦与编码器往返激励的实际起始拍 (μs)，从该拍的实测角进场
     uint64_t last_calc_us;        // 上次计算时间戳 (us)，用于自动计算 dt
     uint8_t init_flag;            // init_time_us 初始化标志，0=未初始化
     uint8_t calc_flag;            // last_calc_us 初始化标志，0=首帧 dt=0
@@ -359,6 +385,7 @@ typedef struct
     AxisPidLiteMode_e loop;               // 闭环类型
     AxisLitePulseParam_s pulse_params;    // 周期力矩脉冲
     AxisLiteJerkParam_s jerk_params;      // 限 jerk 往返参数
+    AxisLiteBenchmarkParam_s benchmark_params; // BENCHMARK 还需配置 jerk_params 和 sine_sweep_params
     uint32_t delay_ms;                    // 除 EXTERNAL 外每次使能后先等待 (ms)，期间仅按掩码补重力
     bool vofa_enable;                     // 是否输出单轴辨识数据
     uint8_t vofa_base_ch;                 // 起始通道，0 按 1 处理，每轴占 AXIS_LITE_VOFA_CHANNELS 个连续通道

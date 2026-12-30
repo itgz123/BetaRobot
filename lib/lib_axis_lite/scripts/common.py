@@ -115,7 +115,7 @@ def load_recording(source):
     valid &= ((counters >= 0) & (counters < COUNTER_MOD) & (counters == np.floor(counters))).all(axis=1)
     data = raw[valid]
     status = data[:, 23].astype(np.int64)
-    valid = ((status >> 23 == 1) & ((status >> 4 & 15) <= 9) & ((status >> 8 & 7) <= 5)
+    valid = ((status >> 23 == 1) & ((status >> 4 & 15) <= 10) & ((status >> 8 & 7) <= 5)
              & ((status >> 12 & 7) <= 4) & ((status >> 15 & 3) <= 2))
     command = data[:, 21] + np.rint((data[:, 0] - data[:, 21]) / COUNTER_MOD) * COUNTER_MOD
     valid &= (np.abs(command - data[:, 0]) <= 2000) & (data[:, 15] >= 0)
@@ -155,3 +155,34 @@ def load_recording(source):
                    motor_bad=int((~fresh[:, 0]).sum()), imu_bad=int((~fresh[:, 1]).sum()))
     return Recording(path, data, relative * 1e-6, sensors[:, 0] * 1e-6, sensors[:, 1] * 1e-6,
                      sequence, fresh.all(axis=1), quality)
+
+
+def axis_profile(record):
+    """同一录波的轴、控制配置与激励应保持一致。轴号只用于检查，不能推断坐标。"""
+    flags = np.unique(record.data[record.active, 23].astype(int))
+    if len(flags) != 1:
+        raise ValueError("未找到运行帧，或包含多种轴/控制配置，请分开导出。")
+    return int(flags[0] >> 11 & 1), int(flags[0] >> 4 & 15), int(flags[0])
+
+
+def marker_segments(record):
+    """按参考时间、使能状态和 CH14 分段，禁止跨失能或长缺口拼接。"""
+    for section in record.intervals(record.active):
+        ids = np.arange(section.start, section.stop)
+        yield np.split(ids, np.flatnonzero(np.diff(record.data[ids, 14])) + 1)
+
+
+def steady_sine(record, ids, freq):
+    """舍去首周期，取剩下的整周期。每周期至少 8 点以区分前三次谐波。"""
+    t = record.data[ids, 15]
+    dt = record.quality["period_us"] * 1e-6
+    if freq <= 0 or freq * dt > 1 / 8 or len(ids) < 16:
+        return None
+    turns = (t - t[0]) * freq
+    n = int(np.floor(turns[-1] + 2 * dt * freq + 1e-6))
+    if n < 2:
+        return None
+    part = ids[(turns >= 1) & (turns < n)]
+    if len(part) < 0.9 * (n - 1) / (freq * dt) or record.fresh[part].mean() < 0.9:
+        return None
+    return part, n - 1
