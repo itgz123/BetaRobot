@@ -59,7 +59,7 @@ betarobot_jsf_av(${PROJECT_NAME} WARNINGS STACK_USAGE)
 
 每个应用目录一个固件。`betarobot_use()` 可多次调用，参数不带 `_USED`；模块在 `bsp`、`hal`、`lib`、`drv` 的 `CMakeLists.txt` 中登记。框架解析传递依赖，选择源文件，通过 `target_compile_definitions` 向同一固件传递开关，不生成配置头，不启用的开关不定义。串口、查表精度等参数由应用调用 `target_compile_definitions` 指定。`DISASSEMBLY` 和 `READELF` 可省略。`betarobot_jsf_av` 可不调用、列出部分规则或传 `ALL`，详见 `MyCMakeLists.md`。
 
-`LIB_MALLOC` 需要 `Middlewares/Third_Party/umm_malloc`；`LIB_TFLM` 需要 `tflite-micro`、`CMSIS-NN` 和 `flatbuffers`。在应用根目录执行 `git -C BetaRobot submodule update --init Middlewares/Third_Party/<名称>`，构建不会主动联网。
+`LIB_MALLOC` 需要 `Middlewares/Third_Party/umm_malloc`。在应用根目录执行 `git -C BetaRobot submodule update --init Middlewares/Third_Party/umm_malloc`，构建不会主动联网。
 
 ## 本机设置
 

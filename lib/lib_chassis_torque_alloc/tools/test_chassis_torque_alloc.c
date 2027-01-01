@@ -999,6 +999,36 @@ static void TestInvalid(void)
     CHECK(LibChassisTorqueAllocSolve(&allocator, &in, &out) < 0, "NaN wrench rejected");
 }
 
+/* 舵轮朝前，整车纯侧向力只能由四个独立 Ft 提供。检查快路径、IPM 和固定 k 重分配。 */
+static void TestRudderLateral(void)
+{
+    LibChassisTorqueAllocConfig_s cfg;
+    LibChassisTorqueAllocInput_s in = {.normal_force_n = {40, 40, 40, 40}};
+    LibChassisTorqueAllocOutput_s out;
+    TestConfig(&cfg);
+    cfg.joint_yaw_weight = 0.5f;
+    cfg.use_structured_ipm = cfg.use_sparse_residuals = 1;
+    cfg.prune_redundant_torque_bounds = 1;
+    CHECK(!LibChassisTorqueAllocInit(&allocator, &cfg) && allocator.kxy == 8, "eight independent forces");
+    in.wrench_fy_n = 40;
+    CHECK(!LibChassisTorqueAllocSolve(&allocator, &in, &out) && out.min_norm_fast_path, "lateral minimum norm");
+    for (int i = 0; i < 4; ++i)
+        CHECK(fabsf(out.radial_force_n[i]) < 1e-4f && fabsf(out.lateral_force_n[i] - 10) < 1e-4f,
+              "each rudder retains lateral force");
+    in.force_weight[0] = 4;
+    CHECK(!LibChassisTorqueAllocSolve(&allocator, &in, &out) && out.redistribution == LTA_REDISTRIBUTION_QR &&
+          out.k_xy == 1 && out.k_z == 1 && out.lateral_force_n[0] < 10 &&
+          fabsf(out.wrench_fy_n - 40) < 1e-3f, "weighted independent lateral forces");
+    in.force_weight[0] = 0;
+    in.wrench_fy_n = 160;
+    CHECK(!LibChassisTorqueAllocSolve(&allocator, &in, &out) && out.converged && allocator.ipm.n == 10 &&
+          out.lateral_fixed_mask == 0 && fabsf(out.wrench_fy_n - 112) < 0.15f,
+          "four rudders retain ten variables under friction saturation");
+    for (int i = 0; i < 4; ++i)
+        CHECK(fabsf(out.radial_force_n[i]) < 1e-4f && fabsf(out.lateral_force_n[i] - 28) < 0.04f,
+              "saturated lateral force");
+}
+
 /* 固定轮与 lib_chassis 使用相同的轮面和滚子角。由电机轮矩独立还原广义力。 */
 static void TestRollers(void)
 {
@@ -1098,6 +1128,19 @@ static void TestRollers(void)
           out.min_norm_fast_path && out.lateral_force_n[0] == 0.0f &&
           fabsf(out.lateral_force_n[2] + out.radial_force_n[2] / sqrtf(3.0f)) < 1e-4f &&
           out.radial_force_n[3] == 0.0f && out.lateral_force_n[3] == 0.0f, "mixed contact models");
+    in.normal_force_n[3] = 30;
+    in.wrench_fx_n = 120;
+    in.power_enable = 1;
+    in.power_limit_w = 25;
+    in.k_mech_w_per_n[0] = 2.0f;
+    CHECK(!LibChassisTorqueAllocSolve(&allocator, &in, &out) && out.converged && allocator.ipm.n == 7 &&
+          out.power_w < 25.01f && fabsf(out.wrench_fx_n - out.k_xy * 120) < 0.01f &&
+          fabsf(out.wrench_fy_n - out.k_xy * 4) < 0.01f, "mixed compact IPM");
+    const float kxy = out.k_xy, kz = out.k_z;
+    cfg.use_structured_ipm = 0;
+    CHECK(!LibChassisTorqueAllocInit(&allocator, &cfg) && !LibChassisTorqueAllocSolve(&allocator, &in, &out) &&
+          out.converged && fabsf(out.k_xy - kxy) < 0.001f && fabsf(out.k_z - kz) < 0.001f,
+          "mixed dense vs structured");
 }
 
 int main(void)
@@ -1131,6 +1174,7 @@ int main(void)
     TestRandom("sparse", 0.5f, 1u, 1u, 1u);
     TestRedistribution();
     TestInvalid();
+    TestRudderLateral();
     TestRollers();
 
     printf("lib_chassis_torque_alloc_test: %d checks, %d failures\n", g_checks, g_fails);

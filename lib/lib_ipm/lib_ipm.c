@@ -408,24 +408,59 @@ int8_t LibIpmSolveWithBlock(LibIpmWorkspace_s *ws, const LibIpmConfig_s *cfg,
 
         if (meq > 0)
         {
-            for (int j = 0; j < meq; j++)
+#if LIB_IPM_MAX_EQ >= 3
+            if (meq == 3)
             {
-                for (int k = 0; k <= j; k++)
+                /* 三条独立等式时，一次遍历同时累加 Schur 下三角和右端。
+                 * 每个点积仍按变量顺序累加，正则化在点积完成后加入。 */
+                lib_ipm_real_t a00 = 0, a10 = 0, a11 = 0, a20 = 0, a21 = 0, a22 = 0;
+                lib_ipm_real_t b0 = ws->h[0], b1 = ws->h[1], b2 = ws->h[2];
+                for (int i = 0; i < n; ++i)
                 {
-                    lib_ipm_real_t sum = LIB_IPM_REAL(0.0);
+                    const lib_ipm_real_t *v = ws->h_solve[i];
+                    const lib_ipm_real_t j0 = ws->J[0][i], j1 = ws->J[1][i], j2 = ws->J[2][i];
+                    b0 += j0 * v[0];
+                    b1 += j1 * v[0];
+                    b2 += j2 * v[0];
+                    a00 += j0 * v[1];
+                    a10 += j1 * v[1];
+                    a11 += j1 * v[2];
+                    a20 += j2 * v[1];
+                    a21 += j2 * v[2];
+                    a22 += j2 * v[3];
+                }
+                ws->rhs_y[0] = b0;
+                ws->rhs_y[1] = b1;
+                ws->rhs_y[2] = b2;
+                ws->smat[0] = a00 + schur_reg;
+                ws->smat[LIB_IPM_MAX_EQ] = a10;
+                ws->smat[LIB_IPM_MAX_EQ + 1] = a11 + schur_reg;
+                ws->smat[2 * LIB_IPM_MAX_EQ] = a20;
+                ws->smat[2 * LIB_IPM_MAX_EQ + 1] = a21;
+                ws->smat[2 * LIB_IPM_MAX_EQ + 2] = a22 + schur_reg;
+            }
+            else
+#endif
+            {
+                for (int j = 0; j < meq; j++)
+                {
+                    for (int k = 0; k <= j; k++)
+                    {
+                        lib_ipm_real_t sum = LIB_IPM_REAL(0.0);
+                        for (int i = 0; i < n; i++)
+                        {
+                            sum += ws->J[j][i] * ws->h_solve[i][k + 1];
+                        }
+                        ws->smat[j * (int)LIB_IPM_MAX_EQ + k] = sum;
+                    }
+                    lib_ipm_real_t sum = ws->h[j];
                     for (int i = 0; i < n; i++)
                     {
-                        sum += ws->J[j][i] * ws->h_solve[i][k + 1];
+                        sum += ws->J[j][i] * ws->h_solve[i][0];
                     }
-                    ws->smat[j * (int)LIB_IPM_MAX_EQ + k] = sum;
+                    ws->rhs_y[j] = sum;
+                    ws->smat[j * (int)LIB_IPM_MAX_EQ + j] += schur_reg;
                 }
-                lib_ipm_real_t sum = ws->h[j];
-                for (int i = 0; i < n; i++)
-                {
-                    sum += ws->J[j][i] * ws->h_solve[i][0];
-                }
-                ws->rhs_y[j] = sum;
-                ws->smat[j * (int)LIB_IPM_MAX_EQ + j] += schur_reg;
             }
             uint8_t s_ok = LipmCholeskyFactor(ws->smat, meq, LIB_IPM_MAX_EQ, ws->schol, cfg->chol_eps);
             if (s_ok == 0u)

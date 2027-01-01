@@ -4,8 +4,10 @@
  *
  * 建模来源：docs/四轮驱动车辆转矩矢量分配的数学建模与求解.md
  *
- * 决策变量（容量 N，2N+2 个）：
- *   x = [F_r[0..N-1], F_t[0..N-1], k_xy, k_z]
+ * 决策变量（实际轮数 n，其中舵轮 s 个）：
+ *   x = [u[0..n-1], 独立舵轮 F_t[0..s-1], k_xy, k_z]，共 n+s+2 个。
+ *   舵轮、全向轮 u=Fr，麦轮 u=Fr·sqrt(1+cot²β)。联合模式固定 k 重分配仅求 n+s 个力。
+ *   固定轮在 Init 时消去 Ft，摩擦与含前馈的转矩约束相交为一个区间。
  *   F_ri：第 i 轮沿当前轮面方向（舵角 theta_i）的径向力 [N]
  *   F_ti：轮面逆时针 90° 的侧向力 [N]。全向轮为 0，麦轮为 -cot(β)·F_ri
  *   k_xy：纵向/侧向需求统一降额，0..1
@@ -28,7 +30,7 @@
  *   原对偶内点法调用仓库通用模块 `BetaRobot/lib/lib_ipm`；接口/输出/底盘模型系数为 float，
  *   IPM 标量类型由 LIB_IPM_USE_DOUBLE 切换（默认 float）。
  *   每个实例持有独立工作区，无堆分配。非线性约束只包含摩擦圆和功率二次式，
- *   KKT 矩阵规模最大 2(2N+2)。
+ *   消去松弛量后 KKT 阶数最多 2(n+s+2)。
  *
  * 功率模型：
  *   b_i = feedforward_scale·τ_ff,i/R_i，F_di = F_ri + b_i。仅功率与驱动力矩使用 F_di。
@@ -64,14 +66,22 @@ extern "C" {
 #error "wheel capacity must be 1..8 (uint8_t wheel masks)"
 #endif
 
+/* 全向轮/麦轮专用工程可在应用目标设为 0，缩小静态工作区。 */
+#ifndef LIB_CHASSIS_TORQUE_ALLOC_MAX_RUDDERS
+#define LIB_CHASSIS_TORQUE_ALLOC_MAX_RUDDERS LIB_CHASSIS_TORQUE_ALLOC_WHEEL_NUM
+#endif
+#if LIB_CHASSIS_TORQUE_ALLOC_MAX_RUDDERS < 0 || LIB_CHASSIS_TORQUE_ALLOC_MAX_RUDDERS > LIB_CHASSIS_TORQUE_ALLOC_WHEEL_NUM
+#error "rudder capacity must be between 0 and wheel capacity"
+#endif
+
 enum
 {
     LTA_WHEEL_NUM = LIB_CHASSIS_TORQUE_ALLOC_WHEEL_NUM,
-    LTA_VAR_KXY = 2 * LTA_WHEEL_NUM,
+    LTA_VAR_KXY = LTA_WHEEL_NUM + LIB_CHASSIS_TORQUE_ALLOC_MAX_RUDDERS, /* 以下为静态容量，实际下标由 Init 确定 */
     LTA_VAR_KZ = LTA_VAR_KXY + 1,
     LTA_VAR_NUM = LTA_VAR_KZ + 1,
-    LTA_MAX_EQ = 2 * LTA_WHEEL_NUM + 5,   /* 3 条平衡 + 2 条固定比例 + 逐轮零力 */
-    LTA_MAX_INEQ = 3 * LTA_WHEEL_NUM + 5, /* 逐轮力矩盒、摩擦圆 + 功率 + 比例盒 */
+    LTA_MAX_EQ = LTA_VAR_KXY + 5,   /* 3 条平衡 + 2 条固定比例 + 逐轮零力 */
+    LTA_MAX_INEQ = LTA_WHEEL_NUM + LTA_VAR_KXY + 5, /* 逐轮力矩盒、摩擦圆 + 功率 + 比例盒 */
 };
 #define LIB_CHASSIS_TORQUE_ALLOC_STAGE_NUM 3u
 #define LIB_CHASSIS_TORQUE_ALLOC_VIOL_TORQUE 1u
@@ -255,6 +265,15 @@ typedef struct
     LibChassisTorqueAllocConfig_s cfg;
     uint8_t inited;
     float inv_wheel_count;
+    uint8_t kxy, kz;                    /* 两个比例的实际下标，kxy 也是独立力数量 */
+    uint8_t solve_n;                    /* 当前阶段的 IPM 维数 */
+    uint8_t lateral_col[LTA_WHEEL_NUM]; /* 舵轮侧向列，固定轮为 UINT8_MAX */
+    uint8_t force_wheel[LTA_VAR_KXY];   /* 独立力列对应的轮位 */
+    float radial_scale[LTA_WHEEL_NUM];  /* Fr / u，舵轮和全向轮为 1 */
+    float axis_x[LTA_WHEEL_NUM];        /* u 的车体系单位方向 */
+    float axis_y[LTA_WHEEL_NUM];
+    uint8_t nominal_ready;
+    float nominal_map[3][LTA_VAR_KXY]; /* 满秩、无固定零力时的最小范数映射。舵轮在车体系。 */
 
     /* 本拍模型 */
     float fric_radius_n[LTA_WHEEL_NUM];
@@ -269,7 +288,7 @@ typedef struct
     float power_budget_w;
     float power_rhs_w;               /* 扣除前馈常数项后可为负，制动仍可能满足功率 */
     float power_rhs_normalized;
-    float power_p[LTA_WHEEL_NUM];
+    float power_p[LTA_WHEEL_NUM]; /* power_p 和 power_q 已换元到 u */
     float power_q[LTA_WHEEL_NUM];
     float power_c;
     float power_d;

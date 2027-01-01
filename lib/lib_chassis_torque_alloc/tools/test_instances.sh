@@ -12,3 +12,10 @@ for capacity in 1 2 3 4 6 8; do
         -I. -I../lib_ipm tools/test_instances.c lib_chassis_torque_alloc.c ../lib_ipm/lib_ipm.c -lm -o "$bin"
     "$bin"
 done
+for precision in 0 1; do
+    "${CC:-gcc}" -std=c2x -O2 -Wall -Wextra -Werror -Wconversion -Wshadow \
+        -DLIB_CHASSIS_TORQUE_ALLOC_MAX_RUDDERS=0 -DLIB_IPM_USE_DOUBLE="$precision" \
+        -DLIB_IPM_MAX_VAR=6 -DLIB_IPM_MAX_EQ=6 -DLIB_IPM_MAX_INEQ=13 \
+        -I. -I../lib_ipm tools/test_fixed.c lib_chassis_torque_alloc.c ../lib_ipm/lib_ipm.c -lm -o "$bin"
+    "$bin"
+done

@@ -52,7 +52,6 @@ betarobot_module(LIB_RLS DEPENDS LIB_MATH SOURCES lib_rls/lib_rls.c)
 betarobot_module(LIB_TRAJ SOURCES
     lib_traj/lib_traj.c
     lib_traj/lib_traj_jerk/lib_traj_jerk.c)
-betarobot_module(LIB_TFLM DEPENDS BSP_DWT_CYCCNT)
 
 set(MODULE_INCLUDE_DIRS
     .

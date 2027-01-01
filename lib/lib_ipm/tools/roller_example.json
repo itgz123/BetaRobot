@@ -1,0 +1,11 @@
+{
+  "variables": ["Fr", "Ft", "drive"],
+  "eliminate": ["Ft", "drive"],
+  "objective": {"Fr*Fr": 1, "Ft*Ft": 1},
+  "eq": [{"Ft": 1, "Fr": 1}, {"drive": 1, "Fr": -1, "1": -5}],
+  "le": [
+    {"Fr*Fr": 1, "Ft*Ft": 1, "1": -800},
+    {"drive": 1, "1": -18}, {"drive": -1, "1": -18},
+    {"drive*drive": "1/5", "drive": 2, "1": -70}
+  ]
+}

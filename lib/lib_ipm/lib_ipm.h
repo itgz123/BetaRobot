@@ -147,7 +147,7 @@ int8_t LibIpmSolveWithBlock(LibIpmWorkspace_s *ws, const LibIpmConfig_s *cfg,
                             const LibIpmProblem_s *problem, lib_ipm_real_t *x,
                             LibIpmResult_s *result, const LibIpmBlockSolver_s *block);
 
-/** @brief 默认求解器参数（float/double 由配置宏决定） */
+/** @brief 仅填数值参数，不求值或改变问题。固定仿射关系可先用 tools/reduce_qcqp.py 消元。 */
 void LibIpmDefaultConfig(LibIpmConfig_s *cfg);
 
 /**

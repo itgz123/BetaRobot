@@ -21,9 +21,8 @@
 
 **理由**
 
-1. 本仓 **292 个编译单元里只有 1 个是 C++**（`lib/lib_tflm/lib_tflm_port.cc`）。JSF 是 C++ 专用标准，把语言钉在 C++03 对 99% 的代码没有实际约束力。
-2. C++03 编不过 TFLM —— `lib_tflm` 会 include TFLM 的 C++17 头。草案里写的 `-std=c++14` 同样不行，这就是改成 17 的原因。
-3. 选 **C23 而不是 C11** 是为了能打开 `-Wpedantic`：项目既定写法 `typedef enum : uintN_t`（见 `bsp_common.h` 等）与 `0b` 二进制字面量、空初始化 `{}` 在 C11 里都是 GNU 扩展，`-Wpedantic` 会对**每一个**报
+1. 框架主体使用 C，应用侧 C++ 编译单元沿用 C++17 配置。
+2. 选 **C23 而不是 C11** 是为了能打开 `-Wpedantic`：项目既定写法 `typedef enum : uintN_t`（见 `bsp_common.h` 等）与 `0b` 二进制字面量、空初始化 `{}` 在 C11 里都是 GNU 扩展，`-Wpedantic` 会对**每一个**报
    `ISO C does not support specifying 'enum' underlying types before C23`。
    实测：这一条就占严格告警总数的 **55%（1058/1940）**；切到 C23 后 **1058 → 6**，且**零编译错误**、不需要改一行代码。
 
@@ -36,7 +35,7 @@
 | | |
 |---|---|
 | 标准 | JSF 通篇假设**所有**代码都受同样约束，没有"第三方豁免"条款 |
-| 本工程 | 严格告警与 `-Werror` **只加在** app / lib / bsp / drv + hal 模块；`cubemx/` 下的 **HAL / CMSIS / FreeRTOS / STM32 USB Device Library** 与 **TFLM / CMSIS-NN / flatbuffers** 不加任何额外告警 |
+| 本工程 | 严格告警与 `-Werror` **只加在** app / lib / bsp / drv + hal 模块；`cubemx/` 下的 **HAL / CMSIS / FreeRTOS / STM32 USB Device Library** 不加任何额外告警 |
 | 类型 | 放宽（等价于 MISRA / DO-178 里的 third-party deviation） |
 
 **理由**
@@ -259,7 +258,7 @@ python3 BetaRobot/scripts/jsf-av/check_recursion.py --scope cubemx        # 第�
 
 ## D9 · C++ 专属条款对本仓基本不适用 —— `不适用`
 
-本仓 **292 个编译单元里只有 1 个 C++**（`lib/lib_tflm/lib_tflm_port.cc`），且 TFLM 本体属第三方。
+当前框架主体使用 C。
 因此 JSF 里绝大多数面向 C++ 的条款——类设计、继承（含 **AV Rule 88** 多重继承限制）、运算符重载、模板、虚函数与 **AV Rule 178** 的向下转型限制、异常安全、构造/析构次序（AV Rule 210-213）等——在本仓**没有适用面**。
 
 真正落地的只有三条语言级开关：`-fno-exceptions`（AV Rule 208）、`-fno-rtti`（AV Rule 178）、`-fno-threadsafe-statics`（避免静态量初始化的隐式同步）。
