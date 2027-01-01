@@ -1,8 +1,8 @@
 /**
  * @file lib_motor.c
- * @brief 电机三级级联 PID 控制核：位置/速度/电流 + 反馈后处理（实现）
+ * @brief 电机串级与并联 PID 控制核：位置/速度/电流 + 反馈后处理（实现）
  *
- * @note 分层定位、三级级联语义、反馈处理顺序、dt 约定全在 lib_motor.h
+ * @note 分层定位、环路语义、反馈处理顺序、dt 约定全在 lib_motor.h
  *       的头注释里；本文件只记实现层面的取舍（见各函数内注释）。
  */
 
@@ -26,11 +26,33 @@ LOG_INSTANCE_DEF(g_lib_motor_log, "lib_motor", LIB_MOTOR_LOG_LIMIT);
 /*============================ 内部函数声明 ============================*/
 
 static void MotorProcessFeedback(LibMotorInstance *inst, const LibMotorFeedback_s *fb, float dt);
-static float MotorApplyCascade(LibMotorInstance *inst, float ref, float dt);
 static void MotorVofaOutput(const LibMotorInstance *inst);
 static void MotorSeedStage(LibMotorInstance *inst, LibMotorStage_e stage, float setpoint, float measure);
 
 /*============================ 内部函数实现 ============================*/
+
+/* 恢复首拍同步更新所有环，避免内环继续使用中断前的设定值。 */
+static void MotorRestartStages(LibMotorInstance *inst)
+{
+    memset(inst->pid_seeded, 0, sizeof(inst->pid_seeded));
+    inst->angle_clock = (LibMotorDivider_s){0};
+    inst->speed_clock = (LibMotorDivider_s){0};
+}
+
+static bool MotorStageDue(LibMotorDivider_s *clock, uint16_t div, float *dt)
+{
+    if (div <= 1u) return true;
+    clock->elapsed_s += *dt;
+    if (clock->skip != 0u)
+    {
+        --clock->skip;
+        return false;
+    }
+    *dt = clock->elapsed_s;
+    clock->elapsed_s = 0.0f;
+    clock->skip = (uint16_t)(div - 1u);
+    return true;
+}
 
 /**
  * @brief 反馈后处理：多圈累加 → 偏置 →(WRAP 归一化)；速度/电流各自一阶低通
@@ -50,7 +72,7 @@ static void MotorProcessFeedback(LibMotorInstance *inst, const LibMotorFeedback_
 
     /* 同帧去重：app 的控制频率可以高于 CAN 帧率，同一个 fb 会被反复喂进来。
      * 重复处理会让低通多滤一次、并让回绕判据按非零 speed*dt 凭空数圈（同帧 diff=0）。
-     * 注意这里只跳过后处理；闭环的 PID 仍由 SetRef 每拍计算。 */
+     * 注意这里只跳过后处理；各环仍按控制调用分频。 */
     if (fb->timestamp_us != 0 && inst->feedback_last_ts == fb->timestamp_us)
     {
         return;
@@ -69,7 +91,7 @@ static void MotorProcessFeedback(LibMotorInstance *inst, const LibMotorFeedback_
     const float gap_limit = (cfg->stale_gap > 0.0f) ? cfg->stale_gap : cfg->dt_max;
     if (inst->has_last && gap_limit > 0.0f && fb_dt > gap_limit)
     {
-        memset(inst->pid_seeded, 0, sizeof(inst->pid_seeded));
+        MotorRestartStages(inst);
         inst->lpf_seeded = 0;
         inst->speed_ma_seeded = 0;
     }
@@ -179,88 +201,101 @@ static void MotorSeedStage(LibMotorInstance *inst, LibMotorStage_e stage, float 
     inst->pid_seeded[stage] = 1u;
 }
 
-/**
- * @brief 三级级联：由外向内，每个参与的环把输出作为下一环的 setpoint
- * @return 最终输出（电流 A）
- */
-static float MotorApplyCascade(LibMotorInstance *inst, float ref, float dt)
+static float MotorRunPid(LibMotorInstance *inst, LibMotorStage_e stage, float ref, float measure, float ff, float dt)
+{
+    if (!inst->pid_seeded[stage]) MotorSeedStage(inst, stage, ref, measure);
+    return LibPIDCalculate(&inst->pid[stage], ref, measure, ff, dt);
+}
+
+static float MotorExternalFF(LibMotorFeedforwardSrc_e source, const float *value)
+{
+    return source == LIB_MOTOR_FF_EXTERNAL && value ? *value : 0.0f;
+}
+
+static float MotorRunAngle(LibMotorInstance *inst, float s, float speed_ff, float dt)
 {
     const LibMotor_Config_s *cfg = &inst->cfg;
-    const LibMotor_Data_t *d = &inst->data;
+    /* 测量值：WRAP 模式用连续的 position_continuous（见头文件注释）。 */
+    float measure = (float)inst->data.position;
 
-    float s = ref;
+    switch (cfg->position_mode)
+    {
+    case LIB_MOTOR_POS_LIMITED:
+        if (cfg->angle_limit_min < cfg->angle_limit_max)
+        {
+            s = Lib_Math_Clamp(s, cfg->angle_limit_min, cfg->angle_limit_max);
+        }
+        break;
+    case LIB_MOTOR_POS_WRAP: {
+        const float range = cfg->angle_limit_max - cfg->angle_limit_min;
+        if (range > 0.0f)
+        {
+            /* 参考值取离连续位置最近的等价代表：误差仍是"最短角差"，
+             * 但 measure 不跨窗跳变，微分先行不会打出整周期尖峰。 */
+            const float cont = (float)inst->position_continuous;
+            const float half = range * 0.5f;
+            s = cont + Lib_Math_WrapAngle(s - cont, -half, half);
+            measure = cont;
+        }
+        else
+        {
+            s = Lib_Math_WrapAngle(s, cfg->angle_limit_min, cfg->angle_limit_max);
+        }
+        break;
+    }
+    case LIB_MOTOR_POS_CONTINUOUS:
+    default:
+        break;
+    }
 
-    /* 位置环（最外） */
+    const float ff = MotorExternalFF(cfg->angle_feedforward_src, cfg->angle_feedforward_ptr);
+    return MotorRunPid(inst, LIB_MOTOR_STAGE_ANGLE, s, measure, ff + speed_ff, dt);
+}
+
+static float MotorApplyControl(LibMotorInstance *inst, float ref, float speed_ref, float dt)
+{
+    const LibMotor_Config_s *cfg = &inst->cfg;
+    const bool parallel = cfg->loop_mode == LIB_MOTOR_PARALLEL;
+    const bool has_speed = (cfg->loop_type & LIB_MOTOR_LOOP_SPEED) != 0;
+    float angle_dt = dt, speed_dt = dt;
+    const bool angle_due = (cfg->loop_type & LIB_MOTOR_LOOP_ANGLE) &&
+                           MotorStageDue(&inst->angle_clock, cfg->angle_div, &angle_dt);
+    const bool speed_due = has_speed && MotorStageDue(&inst->speed_clock, cfg->speed_div, &speed_dt);
+
+    float command = ref;
     if (cfg->loop_type & LIB_MOTOR_LOOP_ANGLE)
     {
-        /* 测量值：WRAP 模式用连续的 position_continuous（见头文件注释）。 */
-        float measure = (float)d->position;
-
-        switch (cfg->position_mode)
-        {
-        case LIB_MOTOR_POS_LIMITED:
-            if (cfg->angle_limit_min < cfg->angle_limit_max)
-            {
-                s = Lib_Math_Clamp(s, cfg->angle_limit_min, cfg->angle_limit_max);
-            }
-            break;
-        case LIB_MOTOR_POS_WRAP: {
-            const float range = cfg->angle_limit_max - cfg->angle_limit_min;
-            if (range > 0.0f)
-            {
-                /* 参考值取离连续位置最近的等价代表：误差仍是"最短角差"，
-                 * 但 measure 不跨窗跳变，微分先行不会打出整周期尖峰。 */
-                const float cont = (float)inst->position_continuous;
-                const float half = range * 0.5f;
-                s = cont + Lib_Math_WrapAngle(s - cont, -half, half);
-                measure = cont;
-            }
-            else
-            {
-                s = Lib_Math_WrapAngle(s, cfg->angle_limit_min, cfg->angle_limit_max);
-            }
-            break;
-        }
-        case LIB_MOTOR_POS_CONTINUOUS:
-        default:
-            break;
-        }
-
-        if (inst->pid_seeded[LIB_MOTOR_STAGE_ANGLE] == 0u)
-        {
-            MotorSeedStage(inst, LIB_MOTOR_STAGE_ANGLE, s, measure);
-        }
-
-        float ff = (cfg->angle_feedforward_src == LIB_MOTOR_FF_EXTERNAL && cfg->angle_feedforward_ptr) ? *cfg->angle_feedforward_ptr : 0.0f;
-        s = LibPIDCalculate(&inst->pid[LIB_MOTOR_STAGE_ANGLE], s, measure, ff, dt);
+        const float ff = has_speed && !parallel ? speed_ref : 0.0f;
+        command = angle_due ? MotorRunAngle(inst, ref, ff, angle_dt) : inst->pid[LIB_MOTOR_STAGE_ANGLE].output;
     }
-
-    /* 速度环（中间） */
-    if (cfg->loop_type & LIB_MOTOR_LOOP_SPEED)
+    if (has_speed)
     {
-        if (inst->pid_seeded[LIB_MOTOR_STAGE_SPEED] == 0u)
+        PIDInstance *speed = &inst->pid[LIB_MOTOR_STAGE_SPEED];
+        if (speed_due)
         {
-            MotorSeedStage(inst, LIB_MOTOR_STAGE_SPEED, s, d->speed);
+            const float ff = MotorExternalFF(cfg->speed_feedforward_src, cfg->speed_feedforward_ptr);
+            MotorRunPid(inst, LIB_MOTOR_STAGE_SPEED, parallel ? speed_ref : command, inst->data.speed, ff, speed_dt);
         }
-
-        float ff = (cfg->speed_feedforward_src == LIB_MOTOR_FF_EXTERNAL && cfg->speed_feedforward_ptr) ? *cfg->speed_feedforward_ptr : 0.0f;
-        s = LibPIDCalculate(&inst->pid[LIB_MOTOR_STAGE_SPEED], s, d->speed, ff, dt);
+        command = parallel ? command + speed->output : speed->output;
+        if (parallel && cfg->parallel_current_limit > 0.0f)
+        {
+            const float limit = cfg->parallel_current_limit;
+            const float applied = Lib_Math_Clamp(command, -limit, limit);
+            /* 只撤回本拍加深饱和的积分。保持中的支路不能反复撤回上一次积分。 */
+            if (applied != command)
+            {
+                if (angle_due) LibPIDTrackSaturation(&inst->pid[LIB_MOTOR_STAGE_ANGLE], command, applied, 0.0f);
+                if (speed_due) LibPIDTrackSaturation(speed, command, applied, 0.0f);
+            }
+            command = applied;
+        }
     }
-
-    /* 电流环（最内） */
     if (cfg->loop_type & LIB_MOTOR_LOOP_CURRENT)
     {
-        if (inst->pid_seeded[LIB_MOTOR_STAGE_CURRENT] == 0u)
-        {
-            MotorSeedStage(inst, LIB_MOTOR_STAGE_CURRENT, s, d->current);
-        }
-
-        float ff = (cfg->current_feedforward_src == LIB_MOTOR_FF_EXTERNAL && cfg->current_feedforward_ptr) ? *cfg->current_feedforward_ptr : 0.0f;
-        s = LibPIDCalculate(&inst->pid[LIB_MOTOR_STAGE_CURRENT], s, d->current, ff, dt);
+        const float ff = MotorExternalFF(cfg->current_feedforward_src, cfg->current_feedforward_ptr);
+        command = MotorRunPid(inst, LIB_MOTOR_STAGE_CURRENT, command, inst->data.current, ff, dt);
     }
-
-    /* 输出方向：修正电机安装方向。反馈侧已由 feedback_direction 修正，故闭环仍是负反馈 */
-    return s * (float)cfg->motor_direction;
+    return command * (float)cfg->motor_direction;
 }
 
 /**
@@ -300,6 +335,16 @@ int8_t LibMotorConfig(LibMotorInstance *inst, const LibMotor_Config_s *cfg)
     if (!inst || !cfg)
     {
         BSPLOG(&g_lib_motor_log, LOG_LEVEL_ERROR, "Config: null instance/config");
+        return -1;
+    }
+
+    const unsigned motion = LIB_MOTOR_LOOP_ANGLE | LIB_MOTOR_LOOP_SPEED;
+    if (((unsigned)cfg->loop_type & ~(unsigned)LIB_MOTOR_LOOP_ALL) != 0u ||
+        (cfg->loop_mode != LIB_MOTOR_CASCADE && cfg->loop_mode != LIB_MOTOR_PARALLEL) ||
+        (cfg->loop_mode == LIB_MOTOR_PARALLEL &&
+         ((cfg->loop_type & motion) != motion || !Lib_Math_IsFinite(cfg->parallel_current_limit) ||
+          cfg->parallel_current_limit < 0.0f)))
+    {
         return -1;
     }
 
@@ -353,7 +398,7 @@ int8_t LibMotorConfig(LibMotorInstance *inst, const LibMotor_Config_s *cfg)
     inst->lpf_seeded = 0;
     inst->speed_ma_seeded = 0;
     inst->has_last = 0;
-    memset(inst->pid_seeded, 0, sizeof(inst->pid_seeded));
+    MotorRestartStages(inst);
     memset(&inst->data, 0, sizeof(inst->data));
 
     BSPLOG(&g_lib_motor_log, LOG_LEVEL_INFO, "Config: loop=0x%02X pos_mode=%u span=%d mrad", inst->cfg.loop_type, inst->cfg.position_mode,
@@ -363,13 +408,18 @@ int8_t LibMotorConfig(LibMotorInstance *inst, const LibMotor_Config_s *cfg)
 
 float LibMotorSetRef(LibMotorInstance *inst, float ref, const LibMotorFeedback_s *fb, float dt)
 {
+    return LibMotorSetRefWithSpeed(inst, ref, 0.0f, fb, dt);
+}
+
+float LibMotorSetRefWithSpeed(LibMotorInstance *inst, float ref, float speed_ref, const LibMotorFeedback_s *fb, float dt)
+{
     if (!inst)
     {
         return 0.0f;
     }
 
     /* dt 保护：非负 + 上限钳位 */
-    if (dt < 0.0f)
+    if (!Lib_Math_IsFinite(dt) || dt < 0.0f)
     {
         dt = 0.0f;
     }
@@ -406,11 +456,12 @@ float LibMotorSetRef(LibMotorInstance *inst, float ref, const LibMotorFeedback_s
     /* 闭环需要有效反馈：无数据则输出 0 */
     if (!has_fb)
     {
+        MotorRestartStages(inst);
         MotorVofaOutput(inst);
         return 0.0f;
     }
 
-    float out = MotorApplyCascade(inst, ref, dt);
+    float out = MotorApplyControl(inst, ref, speed_ref, dt);
     MotorVofaOutput(inst);
     return out;
 }
@@ -445,7 +496,7 @@ void LibMotorReset(LibMotorInstance *inst)
         LibPIDReset(&inst->pid[i]);
     }
     /* 下次某环第一次计算时重新播种 last_measure（见 MotorSeedStage） */
-    memset(inst->pid_seeded, 0, sizeof(inst->pid_seeded));
+    MotorRestartStages(inst);
     inst->speed_lpf_state = 0.0f;
     inst->speed_ma_prev = 0.0f;
     inst->current_lpf_state = 0.0f;

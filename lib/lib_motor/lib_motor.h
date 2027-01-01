@@ -1,6 +1,6 @@
 /**
  * @file lib_motor.h
- * @brief 电机三级级联 PID 控制核：位置/速度/电流 + 反馈后处理（lib 层）
+ * @brief 电机串级与并联 PID 控制核：位置/速度/电流 + 反馈后处理（lib 层）
  *
  * ═══════════════════ 分层定位 ═══════════════════
  *   drv_motor : 纯协议（字节 ↔ 物理量、收发），不做闭环/滤波/方向/多圈/偏置，
@@ -14,16 +14,13 @@
  * 它只认 LibMotorFeedback_s（位置/速度/电流/时间戳），对后端完全无关 ——
  * DM/RS/LK/DJI 广播乃至非 CAN 电机都能喂进来。
  *
- * ═══════════════════ 三级级联 ═══════════════════
- *   ref(位置 rad) ─PID[ANGLE]→ setpoint(速度 rad/s) ─PID[SPEED]→
- *     setpoint(电流 A) ─PID[CURRENT]→ 输出电流(A) → drv
- * 由 loop_type 位掩码决定哪几环参与；未参与的环把输入原样透传给下一环。
- *   仅 SPEED  ：ref=速度 → PID → 电流    （旧 drv_motor 的常用通路）
- *   仅 ANGLE  ：ref=位置 → PID → 电流
- *   仅 CURRENT：ref=电流 → PID(电流反馈) → 电流
- *   位全为 0  ：开环，ref × motor_direction 直接作输出（反馈仍照常后处理）
- * 最内环语义是**电流环**（measure = 反馈电流 A）。要"力矩"语义时由 app 自己在
- * 传入 ref 前 ÷Kt、在拿到返回值后 ×Kt —— 本模块不掺和单位换算。
+ * ═══════════════════ 环路与单位 ═══════════════════
+ *   loop_type 按位选择 ANGLE、SPEED、CURRENT，串级支持 0..7 的全部组合。
+ *   CASCADE（默认）由位置到速度再到电流，跳过未启用的环。ref 属于最外层启用环。
+ *   PARALLEL 要求位置和速度同时启用，两个 PID 各输出 A，相加限幅后可接电流环。
+ *   电流环的反馈和目标均为 A，末级输出单位由驱动协议和增益决定（例如 GM6020_V 为 V）。
+ *   未启用电流环时，位置或速度控制输出为 A。开环直接输出 ref × motor_direction。
+ *   各环前馈与该环的输出同量纲，位置环从串级切到并联时须重新配置增益、前馈和限幅。
  * 方向：由 cfg.motor_direction（输出端）/ cfg.feedback_direction（反馈端）统一声明，app 不必
  * 再手写负号（复刻旧 drv_motor 的 MotorDirection_e 手法）。两者须**成对**设置 —— 只反一个
  * 会变成正反馈（见 app_shoot 的方向说明）。
@@ -32,7 +29,7 @@
  *   位置：多圈累加 → 偏置 → 方向(feedback_direction) → 归一化(WRAP)，顺序照搬旧 drv_motor
  *   速度/电流：各自一阶低通（速度用 cfg.lpf_rc，电流用 cfg.current_lpf_rc，<=0 透传）
  *              后乘 feedback_direction（LPF 状态存未修正值）
- *   输出：级联结果（开环时是 ref）乘 motor_direction
+ *   输出：控制结果（开环时是 ref）乘 motor_direction
  *   位置模式：LIMITED(限幅) / WRAP(归一化) / CONTINUOUS(不限幅)
  *
  *   ⚠ 反馈后处理与"使能 / 开环"无关：只要传入有效帧就更新 inst->data。失能时保持位置连续，
@@ -53,7 +50,8 @@
  * 减速比不在这里（设计文档明确归 axis/chassis，电机侧是纯电机量）。
  *
  * ═══════════════════ dt ═══════════════════
- * 本模块不自带时间源：dt 由 app 每次 SetRef 传入，单位**秒**。
+ * dt 由 app 每次调用传入，单位为秒。电流环每拍运行，位置和速度独立按基础调用分频。
+ * 首拍立即计算，之后按各环累计 dt 更新 PID，未到期时保持上次输出（含该环前馈）。
  * ⚠ APP_TASK_DEF 给 app 的 dt 是**毫秒**（bsp_app.h），须 ×0.001f 换算后传入。
  *
  * ═══════════════════ 使用顺序 ═══════════════════
@@ -64,6 +62,7 @@
  *
  *     DrvDJIMotorBroadcastRegister(&m);
  *     DrvDJIMotorBroadcastConfig(&m, &(DrvDJIMotorBroadcastConfig_s){ ... });
+ *     LibMotorRegister(&ctrl);
  *     LibMotorConfig(&ctrl, &(LibMotor_Config_s){
  *         .loop_type = LIB_MOTOR_LOOP_SPEED,
  *         .position_span = 6.2831853f,
@@ -115,7 +114,14 @@ typedef enum : uint8_t
     LIB_MOTOR_LOOP_CURRENT = 1 << LIB_MOTOR_STAGE_CURRENT, /* 最内环：measure = 电流 (A) */
 } LibMotorLoop_e;
 
-/* 全部闭环环路位：用来区分"一位都没选 = 开环"与"选错了位" */
+/* 连接方式与参与环路的掩码分开设置。 */
+typedef enum : uint8_t
+{
+    LIB_MOTOR_CASCADE = 0,
+    LIB_MOTOR_PARALLEL = 1,
+} LibMotorLoopMode_e;
+
+/* 全部闭环环路位 */
 #define LIB_MOTOR_LOOP_ALL (LIB_MOTOR_LOOP_ANGLE | LIB_MOTOR_LOOP_SPEED | LIB_MOTOR_LOOP_CURRENT)
 
 typedef enum : uint8_t
@@ -160,7 +166,7 @@ typedef enum : int8_t
  * @note 都是**未处理**的：未累加、未偏置、未滤波。跨帧推断与策略由本模块做。
  * @note position 的语义随后端：DJI/LK 单圈 [0,2π)；DM/RS [-p_max, p_max]（跨边界回绕），
  *       后者须把 cfg.position_span 设为 2*p_max 才能正确累加。
- * @note timestamp_us == 0 视为"尚无数据"，本帧不闭环（返回 0）。
+ * @note timestamp_us == 0 视为"尚无数据"，闭环返回 0，开环仍可输出。
  * @note 方向取反由 cfg.feedback_direction 统一处理：这里一律填**协议原始量**，不要自己加符号。
  */
 typedef struct
@@ -220,6 +226,12 @@ typedef struct
                           * 各环微分状态与低通状态（防止 D 用断前的测量值求导打尖峰）。
                           * <=0 时回退用 dt_max；两者都 <=0 则不检测 */
     uint8_t vofa_enable; /* 1 = 每帧写 VOFA CH1~CH3 并发送；默认 0 */
+
+    /* ---- 连接方式和分频。零初始化沿用每拍串级。 ---- */
+    LibMotorLoopMode_e loop_mode;
+    uint16_t angle_div;           /* 位置环每 N 次有效控制调用更新一次，0 与 1 等效 */
+    uint16_t speed_div;           /* 速度环同样相对基础调用分频，不与 angle_div 相乘 */
+    float parallel_current_limit; /* 并联两支路合成电流的绝对值上限 (A)，0 不限 */
 } LibMotor_Config_s;
 
 /*============================ 输出数据结构 ============================*/
@@ -239,9 +251,15 @@ typedef struct
 
 /*============================ 实例结构体 ============================*/
 
+typedef struct
+{
+    float elapsed_s;      /* 从上次更新到本拍的累计控制时间 */
+    uint16_t skip;        /* 下次计算前还需保持的拍数 */
+} LibMotorDivider_s;
+
 typedef struct LibMotorInstance
 {
-    PIDInstance pid[LIB_MOTOR_STAGE_NUM]; /* 三个级联环 */
+    PIDInstance pid[LIB_MOTOR_STAGE_NUM]; /* 各环 output 同时用于分频保持 */
     LibMotor_Config_s cfg;                /* 配置快照（含 app 传入的指针） */
 
     /* 反馈后处理状态 */
@@ -257,6 +275,8 @@ typedef struct LibMotorInstance
     uint8_t has_last;                        /* 是否已收到过一帧 */
     uint8_t pid_seeded[LIB_MOTOR_STAGE_NUM]; /* 各环首次计算是否已播种 last_measure */
 
+    LibMotorDivider_s angle_clock;
+    LibMotorDivider_s speed_clock;
     uint8_t enable;
     uint8_t registered;
 
@@ -285,7 +305,7 @@ int8_t LibMotorRegister(LibMotorInstance *inst);
  * @brief 配置（可重入；会重置反馈累加与 PID 状态）
  * @param inst 实例指针
  * @param cfg  配置结构体指针
- * @return 0 成功，-1 失败（inst/cfg 为空）
+ * @return 0 成功，-1 参数非法（未知环路、并联缺位置或速度、并联限幅非法等），原配置不变
  * @note 复刻旧 drv_motor：位置环/速度环的 PID 自动补 PID_ENABLE_TRAPEZOID_INTEGRAL；
  *       位置模式为 WRAP 时位置环自动启用误差归一化（范围 = max-min）。
  *       CURRENT 环不做这些默认（新环，保持 app 配置原样）。
@@ -297,16 +317,25 @@ int8_t LibMotorConfig(LibMotorInstance *inst, const LibMotor_Config_s *cfg);
  * @brief 传入一帧反馈并计算，返回下发量（由 app 周期任务调用）
  * @param inst 实例指针
  * @param ref  参考值（按 loop_type 解释：位置/速度/电流；开环时直接作输出）
- * @param fb   一帧反馈（协议原始量）；NULL 或 timestamp_us==0 视为无数据，返回 0
+ * @param fb   一帧反馈（协议原始量）。NULL 或 timestamp_us==0 视为无数据
  * @param dt   本帧步长 (s)，由 app 传入（APP_TASK_DEF 的 dt 是 ms，须 ×0.001f）
- * @return 下发量（电流 A）；未使能 / 无数据时返回 0；开环时为 ref × motor_direction
- * @note 本函数同时承担「设参考值」与「算一帧」两职；处理方法后的反馈见 inst->data。
+ * @return 下发量。未使能或闭环无反馈时返回 0，开环时为 ref × motor_direction
+ * @note 本函数同时承担「设参考值」与「算一帧」两职；处理后的反馈见 inst->data。
  * @note ⚠ **反馈后处理与使能/开环无关**：只要 fb 有效就更新多圈累加/方向/偏置/低通，
  *       失能时输出恒 0，开环时输出 = ref × motor_direction。失能期间也必须每拍喂 fb ——
  *       这样手动转动电机后再使能，位置是连续的。
- * @note 同一 fb（timestamp_us 相同）只会被后处理一次；闭环每拍仍会重算 PID（dt 用 app 传入值）。
+ * @note 同一 fb（timestamp_us 相同）只会被后处理一次；各环仍按控制调用分频。
+ * @note 并联时 ref 是目标位置，目标速度为 0。跟踪运动轨迹使用 LibMotorSetRefWithSpeed。
  */
 float LibMotorSetRef(LibMotorInstance *inst, float ref, const LibMotorFeedback_s *fb, float dt);
+
+/**
+ * @brief 在 LibMotorSetRef 的最外环 ref 之外，给定独立的目标速度 (rad/s)。
+ * @note 同时启用 ANGLE 和 SPEED 时，ref 是位置 (rad)。并联时 speed_ref 是速度 PID 目标，
+ *       串级时作为位置 PID 的速度前馈，与 angle_feedforward_ptr 相加，请避免重复给定。
+ *       其他掩码忽略 speed_ref，与 LibMotorSetRef 完全相同。
+ */
+float LibMotorSetRefWithSpeed(LibMotorInstance *inst, float ref, float speed_ref, const LibMotorFeedback_s *fb, float dt);
 
 /**
  * @brief 使能（仅置软件标志；协议层使能由 app 调 DrvXxxSendCmd）

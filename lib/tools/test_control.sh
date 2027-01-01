@@ -3,13 +3,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior pid axis_pid_lite lqr)
+modules=(arbiter signal input input_map interlock rearm constraint fault sequence behavior pid motor axis_pid_lite lqr)
 if (($#)); then modules=("$@"); fi
 for module in "${modules[@]}"; do
     name="lib_$module"
-    if [[ $module == pid || $module == axis_pid_lite ]]; then
+    if [[ $module == pid || $module == motor || $module == axis_pid_lite ]]; then
         sources=(-DLIB_PID_USED lib_pid/tools/test_pid.c)
-        if [[ $module == axis_pid_lite ]]; then
+        if [[ $module == motor ]]; then
+            sources=(-DLIB_PID_USED -DLIB_MOTOR_USED -DLIB_MATH_USED -Ilib_motor -Ilib_format -I../bsp/bsp_log)
+            sources+=(lib_motor/lib_motor.c lib_motor/tools/test_motor.c)
+        elif [[ $module == axis_pid_lite ]]; then
             printf '#include <stdint.h>\nuint64_t DWT_GetTimeUs(void);\n' > "$work/bsp_dwt.h"
             sources=(-DLIB_PID_USED -DLIB_AXIS_PID_LITE_USED -DLIB_TRAJ_USED -DLIB_LQR_USED)
             sources+=(lib_axis_lite/lib_axis_pid_lite.c lib_axis_lite/tools/test_axis_pid_lite.c)
