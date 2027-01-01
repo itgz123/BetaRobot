@@ -1,6 +1,7 @@
 betarobot_module(LIB_AXIS_PID_LITE DEPENDS LIB_PID BSP_DWT_CYCCNT VOFA_API SOURCES lib_axis_lite/lib_axis_pid_lite.c)
 betarobot_module(LIB_CHASSIS DEPENDS LIB_MATH SOURCES lib_chassis/lib_chassis.c)
 betarobot_module(LIB_CHASSIS_ESKF DEPENDS LIB_CHASSIS LIB_ESKF SOURCES lib_chassis_eskf/lib_chassis_eskf.c)
+betarobot_module(LIB_CHASSIS_TORQUE_ALLOC DEPENDS LIB_IPM SOURCES lib_chassis_torque_alloc/lib_chassis_torque_alloc.c)
 betarobot_module(LIB_IPM SOURCES lib_ipm/lib_ipm.c)
 betarobot_module(LIB_CHASSIS_ALL_RUDDER DEPENDS LIB_CHASSIS SOURCES lib_chassis/chassis_all_rudder/lib_chassis_all_rudder.c)
 betarobot_module(LIB_CHASSIS_HALF_RUDDER DEPENDS LIB_CHASSIS SOURCES lib_chassis/chassis_half_rudder/lib_chassis_half_rudder.c)
@@ -37,6 +38,8 @@ betarobot_module(LIB_MAHONY DEPENDS LIB_MATH SOURCES lib_mahony/lib_mahony.c)
 betarobot_module(LIB_MALLOC SOURCES lib_malloc/lib_malloc.c)
 betarobot_module(LIB_MATH SOURCES lib_math/lib_math.c)
 betarobot_module(LIB_MATH_TRIG_LUT DEPENDS LIB_MATH SOURCES lib_math/lib_math_trig_lut.c)
+betarobot_module(LIB_MOTOR_DYNAMICS SOURCES lib_motor_dynamics/lib_motor_dynamics.c)
+betarobot_module(LIB_MOTOR_POWER DEPENDS LIB_RLS SOURCES lib_motor_power/lib_motor_power.c)
 betarobot_module(LIB_MOTOR DEPENDS LIB_PID VOFA_API SOURCES lib_motor/lib_motor.c)
 betarobot_module(LIB_MUSIC SOURCES
     lib_music_simple/happy_birthday/happy_birthday.c
@@ -56,6 +59,7 @@ set(MODULE_INCLUDE_DIRS
     lib_axis_lite
     lib_chassis
     lib_chassis_eskf
+    lib_chassis_torque_alloc
     lib_ipm
     lib_chassis/chassis_all_rudder
     lib_chassis/chassis_half_rudder
@@ -80,6 +84,8 @@ set(MODULE_INCLUDE_DIRS
     lib_malloc
     lib_math
     lib_motor
+    lib_motor_dynamics
+    lib_motor_power
     lib_music_simple
     lib_music_simple/happy_birthday
     lib_music_simple/music_custom
